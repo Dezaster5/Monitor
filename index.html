@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IT Monitoring - Light</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#F3F6FB;
+    --card:#FFFFFF;
+    --line:#E7ECF3;
+    --line-soft:#EFF3F8;
+    --ink:#101B2D;
+    --ink-2:#5B6B80;
+    --ink-3:#94A2B5;
+    --accent:#2563EB;
+    --accent-2:#0EA5E9;
+    --accent-soft:#EAF1FE;
+    --ok:#12B76A;
+    --ok-soft:#EAFBF2;
+    --warn:#F79009;
+    --warn-soft:#FFF7E8;
+    --down:#F04438;
+    --down-soft:#FFF1F0;
+    --gray:#98A2B3;
+    --shadow:0 1px 2px rgba(16,24,40,.04), 0 10px 28px -22px rgba(16,24,40,.22);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"Plus Jakarta Sans",system-ui,sans-serif;
+    height:100vh;
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  .tnum{font-variant-numeric:tabular-nums}
+
+  .stage{
+    height:100vh;
+    display:grid;
+    grid-template-rows:auto auto 1fr auto;
+    padding:28px;
+    gap:16px;
+  }
+
+  .head{display:grid;grid-template-columns:1fr auto;align-items:end;gap:24px}
+  .brand{display:flex;align-items:center;gap:14px}
+  .logo{
+    width:44px;
+    height:44px;
+    border-radius:8px;
+    flex:none;
+    display:grid;
+    place-items:center;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));
+    box-shadow:0 6px 16px -7px rgba(37,99,235,.6);
+    color:#fff;
+    font-weight:800;
+    font-size:15px;
+    letter-spacing:0;
+  }
+  .brand h1{font-size:30px;font-weight:800;letter-spacing:0;line-height:1}
+  .brand .sub{font-size:12px;color:var(--ink-3);letter-spacing:0;text-transform:uppercase;margin-top:5px}
+
+  .clockwrap{text-align:right}
+  .clock{font-size:44px;font-weight:700;line-height:1;letter-spacing:0}
+  .clock .sec{color:var(--accent)}
+  .datestr{font-size:15px;color:var(--ink-2);margin-top:6px}
+  .refreshed{font-size:12px;color:var(--ink-3);margin-top:4px;display:flex;align-items:center;gap:7px;justify-content:flex-end}
+  .freshdot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+
+  .strip{
+    display:grid;
+    grid-template-columns:auto 1fr auto;
+    align-items:center;
+    gap:18px;
+    min-width:0;
+  }
+  .strip .title{font-size:15px;color:var(--ink-2);font-weight:600;white-space:nowrap}
+  .strip .title b{color:var(--ink)}
+  .segs{display:flex;gap:8px;min-width:0;overflow:hidden}
+  .mini-status{
+    display:inline-flex;
+    align-items:center;
+    min-width:0;
+    height:28px;
+    padding:0 10px;
+    border-radius:8px;
+    border:1px solid var(--line);
+    background:#fff;
+    color:var(--ink-2);
+    font-size:12px;
+    font-weight:700;
+    white-space:nowrap;
+  }
+  .mini-status.working{border-color:#BFEBD4;color:var(--ok);background:var(--ok-soft)}
+  .mini-status.warning{border-color:#FFD89B;color:var(--warn);background:var(--warn-soft)}
+  .mini-status.down{border-color:#FFC5C0;color:var(--down);background:var(--down-soft)}
+  .mini-status.no_data{color:var(--gray)}
+  .counts{display:flex;gap:20px;white-space:nowrap}
+  .cnt{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:700}
+  .cnt .d{width:9px;height:9px;border-radius:50%}
+  .cnt.ok .d{background:var(--ok)} .cnt.ok{color:var(--ok)}
+  .cnt.warn .d{background:var(--warn)} .cnt.warn{color:var(--warn)}
+  .cnt.down .d{background:var(--down)} .cnt.down{color:var(--down)}
+  .cnt .l{color:var(--ink-3);font-weight:500}
+
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(12,minmax(0,1fr));
+    grid-template-rows:minmax(0,1.08fr) minmax(0,.92fr);
+    gap:16px;
+    min-height:0;
+  }
+  .card{
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:16px;
+    box-shadow:var(--shadow);
+    display:grid;
+    gap:10px;
+    min-width:0;
+    min-height:0;
+    overflow:hidden;
+    opacity:0;
+    transform:translateY(10px);
+    animation:rise .45s cubic-bezier(.2,.7,.3,1) forwards;
+  }
+  @keyframes rise{to{opacity:1;transform:none}}
+  .card.detail{grid-template-rows:auto auto minmax(0,1fr) auto}
+  .card.app{grid-template-rows:auto auto minmax(0,1fr) auto}
+  .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-width:0}
+  .svc-name{font-size:20px;font-weight:800;line-height:1.15;letter-spacing:0;min-width:0}
+  .app .svc-name{font-size:19px}
+  .badge{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:700;white-space:nowrap}
+  .badge .bd{width:9px;height:9px;border-radius:50%}
+  .working .badge{color:var(--ok)} .working .badge .bd{background:var(--ok)}
+  .warning .badge{color:var(--warn)} .warning .badge .bd{background:var(--warn)}
+  .down .badge{color:var(--down)} .down .badge .bd{background:var(--down)}
+  .no_data .badge{color:var(--gray)} .no_data .badge .bd{background:var(--gray)}
+
+  .summary{display:grid;grid-template-columns:auto 1fr;align-items:end;gap:14px;min-width:0}
+  .card.detail .summary{grid-template-columns:1fr;align-items:start;gap:8px}
+  .metric{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .metric .big{font-size:46px;font-weight:800;line-height:.9;letter-spacing:0}
+  .metric .big.pair{font-size:34px}
+  .app .metric .big{font-size:42px}
+  .metric .unit{font-size:13px;color:var(--ink-3);font-weight:600;white-space:nowrap}
+  .meta-line{display:flex;align-items:center;justify-content:flex-end;gap:12px;color:var(--ink-2);font-size:12px;min-width:0;white-space:nowrap}
+  .card.detail .meta-line{justify-content:flex-start;flex-wrap:wrap;gap:8px 12px;white-space:normal}
+  .meta-line b{color:var(--ink);font-weight:800}
+  .meta-line .bad b{color:var(--down)}
+  .meta-line .mid b{color:var(--warn)}
+
+  .park-table-wrap{min-height:0;overflow:hidden}
+  .park-table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12px}
+  .park-table th,
+  .park-table td{
+    padding:6px 4px;
+    text-align:right;
+    border-bottom:1px solid var(--line-soft);
+    white-space:nowrap;
+  }
+  .park-table th{
+    color:var(--ink-3);
+    font-size:10px;
+    font-weight:800;
+    text-transform:uppercase;
+  }
+  .park-table th:first-child,
+  .park-table td:first-child{
+    width:118px;
+    text-align:left;
+  }
+  .park-cell{display:flex;align-items:center;gap:6px;min-width:0}
+  .park-cell span:last-child{overflow:hidden;text-overflow:ellipsis}
+  .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)}
+  .dot.warn{background:var(--warn)}
+  .dot.down{background:var(--down)}
+  .dot.no_data{background:var(--gray)}
+  .cell{font-weight:800;color:var(--ink)}
+  .cell.warn{color:var(--warn);background:var(--warn-soft)}
+  .cell.down{color:var(--down);background:var(--down-soft)}
+  .cell.no_data{color:var(--gray)}
+  .park-issues{display:flex;align-items:center;gap:8px;min-height:24px;overflow:hidden}
+  .issue{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    min-width:0;
+    height:24px;
+    padding:0 8px;
+    border-radius:8px;
+    background:var(--line-soft);
+    color:var(--ink-2);
+    font-size:11px;
+    font-weight:700;
+    white-space:nowrap;
+  }
+  .issue.ok{background:var(--ok-soft);color:var(--ok)}
+  .issue.warn{background:var(--warn-soft);color:var(--warn)}
+  .issue.down{background:var(--down-soft);color:var(--down)}
+
+  .app-metrics{
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    border-top:1px solid var(--line-soft);
+    border-bottom:1px solid var(--line-soft);
+  }
+  .stat{padding:8px 10px;min-width:0;border-right:1px solid var(--line-soft)}
+  .stat:last-child{border-right:0}
+  .stat .v{font-size:22px;font-weight:800;line-height:1;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stat .l{font-size:11px;color:var(--ink-3);font-weight:700;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stat.ok .v{color:var(--ok)}
+  .stat.warn .v{color:var(--warn)}
+  .stat.down .v{color:var(--down)}
+
+  .check-list{display:grid;align-content:start;gap:0;min-height:0;overflow:hidden}
+  .check{
+    display:grid;
+    grid-template-columns:1fr auto;
+    align-items:center;
+    gap:10px;
+    padding:7px 0;
+    border-bottom:1px solid var(--line-soft);
+    min-width:0;
+  }
+  .check:last-child{border-bottom:0}
+  .check .label{font-size:12px;color:var(--ink-2);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .state{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:800;white-space:nowrap}
+  .state .d{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+  .state.ok{color:var(--ok)}
+  .state.warn{color:var(--warn)} .state.warn .d{background:var(--warn)}
+  .state.down{color:var(--down)} .state.down .d{background:var(--down)}
+  .state.no_data{color:var(--gray)} .state.no_data .d{background:var(--gray)}
+
+  .foot{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    border-top:1px solid var(--line-soft);
+    padding-top:10px;
+    color:var(--ink-2);
+    font-size:12px;
+    font-weight:700;
+    min-width:0;
+  }
+  .foot .chips{display:flex;gap:12px;white-space:nowrap;min-width:0;overflow:hidden}
+  .foot b{color:var(--ink)}
+  .foot .mid b{color:var(--warn)}
+  .foot .bad b{color:var(--down)}
+  .fresh-small{color:var(--ink-3);white-space:nowrap}
+
+  .ticker{
+    display:flex;
+    align-items:center;
+    gap:16px;
+    height:52px;
+    overflow:hidden;
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:8px;
+    box-shadow:var(--shadow);
+    padding-left:20px;
+  }
+  .ticker .tag{
+    display:flex;
+    align-items:center;
+    gap:9px;
+    flex:none;
+    font-size:12px;
+    font-weight:800;
+    letter-spacing:0;
+    color:var(--warn);
+    text-transform:uppercase;
+  }
+  .ticker .tag .sq{width:9px;height:9px;border-radius:50%;background:var(--warn)}
+  .track-wrap{flex:1;overflow:hidden;height:100%;position:relative}
+  .track{position:absolute;top:0;left:0;height:100%;display:flex;align-items:center;gap:54px;white-space:nowrap;animation:scroll 42s linear infinite}
+  .track:hover{animation-play-state:paused}
+  @keyframes scroll{to{transform:translateX(-50%)}}
+  .ev{display:inline-flex;align-items:center;gap:10px;font-size:15px;color:var(--ink)}
+  .ev .lvl{width:8px;height:8px;border-radius:50%}
+  .ev.warn .lvl{background:var(--warn)}
+  .ev.down .lvl{background:var(--down)}
+  .ev .svc{color:var(--ink-3)}
+
+  @media(max-width:1280px){
+    .stage{padding:20px;gap:12px}
+    .grid{gap:12px}
+    .card{padding:12px}
+    .park-table th:first-child,
+    .park-table td:first-child{width:104px}
+    .metric .big{font-size:38px}
+    .app .metric .big{font-size:34px}
+  }
+  @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="stage">
+
+  <header class="head">
+    <div class="brand">
+      <div class="logo">IT</div>
+      <div><h1>IT Monitoring</h1><div class="sub">AVATARIYA · Operations</div></div>
+    </div>
+    <div class="clockwrap">
+      <div class="clock tnum" id="clock">--:--<span class="sec">:--</span></div>
+      <div class="datestr" id="date"></div>
+      <div class="refreshed"><span class="freshdot"></span>Данные актуальны · обновлено <span class="tnum" id="updated">14:30</span></div>
+    </div>
+  </header>
+
+  <div class="strip">
+    <div class="title">Состояние систем: <b id="sysWord">-</b></div>
+    <div class="segs" id="segs"></div>
+    <div class="counts">
+      <div class="cnt ok"><span class="d"></span><span id="cOk">0</span><span class="l">работают</span></div>
+      <div class="cnt warn"><span class="d"></span><span id="cWarn">0</span><span class="l">внимание</span></div>
+      <div class="cnt down"><span class="d"></span><span id="cDown">0</span><span class="l">не работают</span></div>
+    </div>
+  </div>
+
+  <main class="grid" id="grid"></main>
+
+  <footer class="ticker">
+    <span class="tag"><span class="sq"></span>События</span>
+    <div class="track-wrap"><div class="track" id="track"></div></div>
+  </footer>
+
+</div>
+
+<script>
+const SERVICES = [
+  {
+    name:"Рестораны QR",
+    status:"working",
+    type:"park-table",
+    unit:"заходов",
+    updated:"14:30",
+    errors:0,
+    rows:[
+      {park:"Almaty Rock World", values:[48,52,56,54,59,57,68]},
+      {park:"Almaty Ice World", values:[39,42,46,44,47,49,54]},
+      {park:"Almaty Water World", values:[61,64,66,65,67,70,82]},
+      {park:"Almaty Magic Forest", values:[30,32,34,33,32,28,41]},
+      {park:"Astana Water World", values:[51,53,55,56,58,61,57]},
+      {park:"Karaganda Rock World", values:[44,45,46,48,50,47,49]},
+      {park:"Taraz Ice World", values:[31,33,34,35,36,37,36]},
+      {park:"Shymkent Ice World", values:[39,41,42,43,45,46,44]},
+    ],
+    issues:[{tone:"ok", text:"QR открывается во всех парках"}],
+  },
+  {
+    name:"КСО Парк",
+    status:"warning",
+    type:"park-table",
+    unit:"чеков",
+    updated:"14:20",
+    errors:5,
+    rows:[
+      {park:"Almaty Rock World", values:[74,76,82,80,76,84,86]},
+      {park:"Almaty Ice World", values:[61,65,62,68,44,70,42], states:{4:"warn",6:"warn"}},
+      {park:"Almaty Water World", values:[88,91,94,100,98,104,103], states:{6:"warn"}},
+      {park:"Almaty Magic Forest", values:[63,64,64,70,82,60,89]},
+      {park:"Astana Water World", values:[66,68,70,72,80,81,73]},
+      {park:"Karaganda Rock World", values:[58,61,63,64,68,71,67]},
+      {park:"Taraz Ice World", values:[43,45,48,52,56,58,55]},
+      {park:"Shymkent Ice World", values:[49,52,55,58,61,64,61]},
+    ],
+    issues:[
+      {tone:"warn", text:"Ice World: 2 кассы на повторной синхронизации"},
+      {tone:"warn", text:"Water World: 3 ошибки фискального ответа"},
+    ],
+  },
+  {
+    name:"Контроль СКУД",
+    status:"warning",
+    type:"park-table",
+    unit:"вход/выход",
+    updated:"14:28",
+    errors:5,
+    rows:[
+      {park:"Almaty Rock World", values:[[320,318],[335,333],[342,340],[350,349],[360,358],[368,367],[380,379]]},
+      {park:"Almaty Ice World", values:[[270,269],[278,276],[286,284],[296,295],[302,301],[306,304],[304,302]]},
+      {park:"Almaty Water World", values:[[380,377],[402,399],[410,406],[424,421],[418,416],[430,426],[410,402]], states:{6:"down"}},
+      {park:"Almaty Magic Forest", values:[[120,118],[110,109],[112,110],[110,109],[125,124],[106,105],[146,145]]},
+      {park:"Astana Water World", values:[[240,238],[252,251],[260,258],[266,264],[275,274],[281,279],[289,288]]},
+      {park:"Karaganda Rock World", values:[[210,208],[218,216],[225,223],[232,231],[240,238],[246,244],[251,250]]},
+      {park:"Taraz Ice World", values:[[150,148],[154,153],[160,159],[166,164],[170,169],[173,172],[176,175]]},
+      {park:"Shymkent Ice World", values:[[195,193],[200,199],[207,205],[214,212],[218,217],[220,219],[222,221]]},
+    ],
+    issues:[
+      {tone:"down", text:"Water World: 1 турникет offline"},
+      {tone:"warn", text:"5 отказов доступа за день"},
+    ],
+  },
+  {
+    name:"NPS рассылки",
+    status:"working",
+    type:"app",
+    today:180,
+    unit:"отправлено",
+    week:970,
+    errors:2,
+    updated:"14:28",
+    stats:[
+      {label:"доставлено", value:"176", tone:"ok"},
+      {label:"ответили", value:"42"},
+      {label:"NPS", value:"+64", tone:"ok"},
+    ],
+    checks:[
+      {label:"BigData API", value:"online", state:"ok"},
+      {label:"Очередь отправки", value:"2 retry", state:"warn"},
+      {label:"CRM webhooks", value:"stable", state:"ok"},
+    ],
+  },
+  {
+    name:"AvaTracker",
+    status:"working",
+    type:"app",
+    today:180,
+    unit:"отметок",
+    week:1260,
+    errors:3,
+    updated:"14:30",
+    stats:[
+      {label:"сотрудники", value:"92"},
+      {label:"опоздания", value:"12", tone:"warn"},
+      {label:"пропуски", value:"3", tone:"warn"},
+    ],
+    checks:[
+      {label:"FaceID", value:"1 ошибка", state:"warn"},
+      {label:"Геолокация", value:"2 ошибки", state:"warn"},
+      {label:"Журнал смен", value:"online", state:"ok"},
+    ],
+  },
+  {
+    name:"Мобильное приложение",
+    status:"working",
+    type:"app",
+    today:210,
+    unit:"чеков",
+    week:1480,
+    errors:2,
+    updated:"14:24",
+    stats:[
+      {label:"сумма чеков", value:"1.89M"},
+      {label:"средний чек", value:"9000"},
+      {label:"оплаты", value:"208/210", tone:"ok"},
+    ],
+    checks:[
+      {label:"API заказов", value:"online", state:"ok"},
+      {label:"Платежи", value:"2 ошибки", state:"warn"},
+      {label:"Push-события", value:"online", state:"ok"},
+    ],
+  },
+  {
+    name:"Мобильное приложение HR",
+    status:"warning",
+    type:"app",
+    today:35,
+    unit:"регистраций",
+    week:210,
+    errors:6,
+    updated:"14:22",
+    stats:[
+      {label:"активность", value:"180"},
+      {label:"ошибки входа", value:"4", tone:"warn"},
+      {label:"ошибки регистрации", value:"2", tone:"warn"},
+    ],
+    checks:[
+      {label:"Авторизация", value:"warning", state:"warn"},
+      {label:"Регистрация", value:"2 ошибки", state:"warn"},
+      {label:"Профили", value:"online", state:"ok"},
+    ],
+  },
+];
+
+const EVENTS = [
+  {lvl:"warning", svc:"КСО Парк · Almaty Ice World", txt:"2 кассы ждут повторную синхронизацию"},
+  {lvl:"down", svc:"Контроль СКУД · Almaty Water World", txt:"1 турникет offline, входы идут через соседнюю группу"},
+  {lvl:"warning", svc:"Мобильное приложение HR", txt:"6 ошибок входа и регистрации за сегодня"},
+  {lvl:"warning", svc:"NPS рассылки", txt:"2 события BigData находятся в повторной обработке"},
+  {lvl:"warning", svc:"AvaTracker", txt:"FaceID и геолокация дали 3 ошибки за день"},
+];
+
+const LABEL={working:"Работает",warning:"Предупреждение",down:"Не работает",no_data:"Нет данных"};
+const fmt=n=>Math.round(n).toLocaleString("ru-RU");
+const p2=n=>String(n).padStart(2,"0");
+const PARK_PAGE_SIZE=4;
+let parkPage=0;
+
+function dateLabels(){
+  const now=new Date();
+  return Array.from({length:7},(_,i)=>{
+    const d=new Date(now);
+    d.setDate(now.getDate()-(6-i));
+    return `${p2(d.getDate())}.${p2(d.getMonth()+1)}`;
+  });
+}
+
+function serviceToday(s){
+  if(s.type==="park-table"){
+    return totalCells(s.rows.map(row=>row.values[row.values.length-1]));
+  }
+  return s.today;
+}
+
+function serviceWeek(s){
+  if(s.type==="park-table"){
+    return totalCells(s.rows.flatMap(row=>row.values));
+  }
+  return s.week;
+}
+
+function isPairCell(value){
+  return Array.isArray(value);
+}
+
+function totalCells(values){
+  if(values.some(isPairCell)){
+    return values.reduce((sum,value)=>{
+      const pair=isPairCell(value) ? value : [value,value];
+      return {in:sum.in+pair[0], out:sum.out+pair[1]};
+    },{in:0,out:0});
+  }
+  return values.reduce((sum,value)=>sum+value,0);
+}
+
+function fmtMetric(value){
+  return typeof value==="object" ? `${fmt(value.in)}/${fmt(value.out)}` : fmt(value);
+}
+
+function fmtCell(value){
+  return isPairCell(value) ? `${fmt(value[0])}/${fmt(value[1])}` : fmt(value);
+}
+
+function serviceErrors(s){
+  return s.errors || 0;
+}
+
+function errClass(errors){
+  return errors===0 ? "" : errors>=5 ? "bad" : "mid";
+}
+
+function rowState(row,index){
+  return row.states && row.states[index] ? row.states[index] : "ok";
+}
+
+function parkPageCount(s){
+  return Math.max(1,Math.ceil(s.rows.length/PARK_PAGE_SIZE));
+}
+
+function visibleParkRows(s){
+  const page=parkPage%parkPageCount(s);
+  const start=page*PARK_PAGE_SIZE;
+  return s.rows.slice(start,start+PARK_PAGE_SIZE);
+}
+
+function parkPageLabel(s){
+  const page=parkPage%parkPageCount(s);
+  const start=page*PARK_PAGE_SIZE+1;
+  const end=Math.min(start+PARK_PAGE_SIZE-1,s.rows.length);
+  return `${start}-${end} из ${s.rows.length}`;
+}
+
+function shortName(name){
+  return name
+    .replace("Мобильное приложение HR","HR App")
+    .replace("Мобильное приложение","Mobile")
+    .replace("Рестораны QR","QR")
+    .replace("Контроль СКУД","СКУД")
+    .replace("NPS рассылки","NPS")
+    .replace("КСО Парк","КСО");
+}
+
+function renderParkTable(s,delay){
+  const dates=dateLabels();
+  const visibleRows=visibleParkRows(s);
+  const today=serviceToday(s);
+  const week=serviceWeek(s);
+  const errors=serviceErrors(s);
+  const issues=s.issues.map(item=>`<span class="issue ${item.tone}">${item.text}</span>`).join("");
+  const head=dates.map(d=>`<th>${d}</th>`).join("");
+  const rows=visibleRows.map(row=>{
+    const parkTone=rowState(row,row.values.length-1);
+    const cells=row.values.map((value,index)=>{
+      const state=rowState(row,index);
+      return `<td class="cell ${state==="ok"?"":state} tnum">${fmtCell(value)}</td>`;
+    }).join("");
+    return `<tr>
+      <td><span class="park-cell"><span class="dot ${parkTone==="ok"?"":parkTone}"></span><span>${row.park}</span></span></td>
+      ${cells}
+    </tr>`;
+  }).join("");
+
+  return `<article class="card detail ${s.status}" style="grid-column:span 4;animation-delay:${delay}ms">
+    <div class="card-head">
+      <div class="svc-name">${s.name}</div>
+      <div class="badge"><span class="bd"></span>${LABEL[s.status]}</div>
+    </div>
+    <div class="summary">
+      <div class="metric"><span class="big tnum ${typeof today==="object" ? "pair" : ""}">${fmtMetric(today)}</span><span class="unit">${s.unit}</span></div>
+      <div class="meta-line">
+        <span>7 дней: <b class="tnum">${fmtMetric(week)}</b></span>
+        <span>Парки: <b>${s.rows.length}</b></span>
+        <span>Показ: <b>${parkPageLabel(s)}</b></span>
+        <span class="${errClass(errors)}">Ошибки: <b>${errors}</b></span>
+      </div>
+    </div>
+    <div class="park-table-wrap">
+      <table class="park-table">
+        <thead><tr><th>Парк</th>${head}</tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <div class="park-issues">${issues}</div>
+  </article>`;
+}
+
+function renderAppCard(s,delay){
+  const errors=serviceErrors(s);
+  const stats=s.stats.map(stat=>`<div class="stat ${stat.tone || ""}">
+    <div class="v tnum">${stat.value}</div>
+    <div class="l">${stat.label}</div>
+  </div>`).join("");
+  const checks=s.checks.map(check=>`<div class="check">
+    <span class="label">${check.label}</span>
+    <span class="state ${check.state}"><span class="d"></span>${check.value}</span>
+  </div>`).join("");
+
+  return `<article class="card app ${s.status}" style="grid-column:span 3;animation-delay:${delay}ms">
+    <div class="card-head">
+      <div class="svc-name">${s.name}</div>
+      <div class="badge"><span class="bd"></span>${LABEL[s.status]}</div>
+    </div>
+    <div class="summary">
+      <div class="metric"><span class="big tnum">${fmt(s.today)}</span><span class="unit">${s.unit}</span></div>
+      <div class="meta-line"><span>7 дней: <b class="tnum">${fmt(s.week)}</b></span></div>
+    </div>
+    <div>
+      <div class="app-metrics">${stats}</div>
+      <div class="check-list">${checks}</div>
+    </div>
+    <div class="foot">
+      <div class="chips"><span class="${errClass(errors)}">Ошибки: <b>${errors}</b></span></div>
+      <span class="fresh-small">обновлено <span class="tnum">${s.updated}</span></span>
+    </div>
+  </article>`;
+}
+
+function renderCards(){
+  document.getElementById("grid").innerHTML = SERVICES.map((s,i)=>
+    s.type==="park-table" ? renderParkTable(s,i*45) : renderAppCard(s,i*45)
+  ).join("");
+}
+
+function renderStrip(){
+  document.getElementById("segs").innerHTML = SERVICES.map(s=>`<span class="mini-status ${s.status}" title="${s.name}">${shortName(s.name)}</span>`).join("");
+  const working=SERVICES.filter(s=>s.status==="working").length;
+  const warning=SERVICES.filter(s=>s.status==="warning").length;
+  const down=SERVICES.filter(s=>s.status==="down").length;
+  document.getElementById("cOk").textContent=working;
+  document.getElementById("cWarn").textContent=warning;
+  document.getElementById("cDown").textContent=down;
+  const word=down>0 ? "сбой" : warning>0 ? "требуют внимания" : "всё в норме";
+  const el=document.getElementById("sysWord");
+  el.textContent=word;
+  el.style.color=down>0 ? "var(--down)" : warning>0 ? "var(--warn)" : "var(--ok)";
+}
+
+function renderTicker(){
+  const one=EVENTS.map(e=>`<span class="ev ${e.lvl}"><span class="lvl"></span><b>${e.svc}</b><span class="svc"> - ${e.txt}</span></span>`).join("");
+  document.getElementById("track").innerHTML=one+one;
+}
+
+const M=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
+const W=["воскресенье","понедельник","вторник","среда","четверг","пятница","суббота"];
+
+function tick(){
+  const d=new Date();
+  document.getElementById("clock").innerHTML=`${p2(d.getHours())}:${p2(d.getMinutes())}<span class="sec">:${p2(d.getSeconds())}</span>`;
+  document.getElementById("date").textContent=`${W[d.getDay()][0].toUpperCase()+W[d.getDay()].slice(1)}, ${d.getDate()} ${M[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function refresh(){
+  SERVICES.forEach(s=>{
+    if(s.type==="park-table"){
+      s.rows.forEach(row=>{
+        const last=row.values.length-1;
+        const state=rowState(row,last);
+        if(state!=="down"){
+          if(isPairCell(row.values[last])){
+            const driftIn=Math.round((Math.random()-.45)*Math.max(1,row.values[last][0]*.01));
+            const driftOut=Math.round((Math.random()-.45)*Math.max(1,row.values[last][1]*.01));
+            row.values[last]=[
+              Math.max(0,row.values[last][0]+driftIn),
+              Math.max(0,row.values[last][1]+driftOut),
+            ];
+          }else{
+            const drift=Math.round((Math.random()-.45)*Math.max(1,row.values[last]*.01));
+            row.values[last]=Math.max(0,row.values[last]+drift);
+          }
+        }
+      });
+    }else{
+      const drift=Math.round((Math.random()-.45)*Math.max(1,s.today*.012));
+      s.today=Math.max(0,s.today+drift);
+      s.week=Math.max(s.today,s.week+drift);
+    }
+  });
+  renderCards();
+  renderStrip();
+  const d=new Date();
+  document.getElementById("updated").textContent=`${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+function rotateParks(){
+  const maxPages=Math.max(...SERVICES.filter(s=>s.type==="park-table").map(parkPageCount));
+  parkPage=(parkPage+1)%maxPages;
+  renderCards();
+}
+
+renderCards();
+renderStrip();
+renderTicker();
+tick();
+setInterval(tick,1000);
+setInterval(rotateParks,30000);
+setInterval(refresh,45000);
+</script>
+</body>
+</html>
