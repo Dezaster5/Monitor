@@ -483,6 +483,168 @@ const SERVICES = [
       {label:"Профили", value:"online", state:"ok"},
     ],
   },
+  {
+    name:"Мобильное приложение Касса",
+    status:"working",
+    type:"app",
+    today:156,
+    unit:"чеков",
+    week:1080,
+    errors:1,
+    updated:"14:26",
+    stats:[
+      {label:"сумма чеков", value:"1.4M"},
+      {label:"средний чек", value:"9000"},
+      {label:"фискализация", value:"155/156", tone:"ok"},
+    ],
+    checks:[
+      {label:"Фискализация", value:"online", state:"ok"},
+      {label:"WebKassa API", value:"online", state:"ok"},
+      {label:"Платежи", value:"online", state:"ok"},
+    ],
+  },
+  {
+    name:"Отзывы 2ГИС",
+    status:"warning",
+    type:"app",
+    today:18,
+    unit:"отзывов",
+    week:96,
+    errors:0,
+    updated:"14:15",
+    stats:[
+      {label:"рейтинг", value:"4.6", tone:"ok"},
+      {label:"жалобы", value:"3", tone:"warn"},
+      {label:"не обработано", value:"2", tone:"warn"},
+    ],
+    checks:[
+      {label:"2ГИС API", value:"online", state:"ok"},
+      {label:"Парсер", value:"online", state:"ok"},
+      {label:"Последний отзыв", value:"5 мин", state:"ok"},
+    ],
+  },
+  {
+    name:"Green API",
+    status:"working",
+    type:"app",
+    today:540,
+    unit:"сообщений",
+    week:3800,
+    errors:4,
+    updated:"14:27",
+    stats:[
+      {label:"доставлено", value:"536", tone:"ok"},
+      {label:"очередь", value:"12", tone:"warn"},
+      {label:"инстанс", value:"authorized", tone:"ok"},
+    ],
+    checks:[
+      {label:"Инстанс", value:"authorized", state:"ok"},
+      {label:"Очередь отправки", value:"12 в очереди", state:"warn"},
+      {label:"Webhooks", value:"online", state:"ok"},
+    ],
+  },
+  {
+    name:"SMSC",
+    status:"working",
+    type:"app",
+    today:320,
+    unit:"SMS",
+    week:2150,
+    errors:2,
+    updated:"14:25",
+    stats:[
+      {label:"доставлено", value:"318", tone:"ok"},
+      {label:"баланс", value:"12 400 ₸"},
+      {label:"ошибки", value:"2", tone:"warn"},
+    ],
+    checks:[
+      {label:"SMSC API", value:"online", state:"ok"},
+      {label:"Баланс", value:"норма", state:"ok"},
+      {label:"Отчёты доставки", value:"online", state:"ok"},
+    ],
+  },
+  {
+    name:"Web Kassa",
+    status:"warning",
+    type:"app",
+    today:612,
+    unit:"чеков",
+    week:4300,
+    errors:3,
+    updated:"14:24",
+    stats:[
+      {label:"успешно", value:"609", tone:"ok"},
+      {label:"офлайн-очередь", value:"3", tone:"warn"},
+      {label:"токен", value:"активен", tone:"ok"},
+    ],
+    checks:[
+      {label:"WebKassa API", value:"online", state:"ok"},
+      {label:"Токен", value:"активен", state:"ok"},
+      {label:"Офлайн-очередь", value:"3 чека", state:"warn"},
+    ],
+  },
+  {
+    name:"Линии провайдера",
+    status:"working",
+    type:"app",
+    static:true,
+    today:63,
+    unit:"линий online",
+    metaLabel:"всего",
+    week:64,
+    errors:1,
+    updated:"14:29",
+    stats:[
+      {label:"средний пинг", value:"24 мс", tone:"ok"},
+      {label:"потери", value:"0.2%", tone:"ok"},
+      {label:"разрывов", value:"1", tone:"warn"},
+    ],
+    checks:[
+      {label:"Основной канал", value:"online", state:"ok"},
+      {label:"Резервный канал", value:"online", state:"ok"},
+      {label:"Astana Water World", value:"1 разрыв", state:"warn"},
+    ],
+  },
+  {
+    name:"Big Data",
+    status:"working",
+    type:"app",
+    today:42000,
+    unit:"событий",
+    week:295000,
+    errors:1,
+    updated:"14:28",
+    stats:[
+      {label:"лаг данных", value:"2 мин", tone:"ok"},
+      {label:"ETL jobs", value:"8/8", tone:"ok"},
+      {label:"latency", value:"180 мс", tone:"ok"},
+    ],
+    checks:[
+      {label:"API", value:"online", state:"ok"},
+      {label:"ETL пайплайны", value:"online", state:"ok"},
+      {label:"Свежесть данных", value:"2 мин", state:"ok"},
+    ],
+  },
+  {
+    name:"SIP-телефония",
+    status:"working",
+    type:"app",
+    today:248,
+    unit:"звонков",
+    week:1640,
+    errors:0,
+    updated:"14:29",
+    stats:[
+      {label:"входящие", value:"150"},
+      {label:"исходящие", value:"98"},
+      {label:"пропущено", value:"12", tone:"warn"},
+    ],
+    checks:[
+      {label:"Регистрация транка", value:"online", state:"ok"},
+      {label:"Каналы", value:"18/30", state:"ok"},
+      {label:"Качество (MOS)", value:"4.2", state:"ok"},
+    ],
+  },
 ];
 
 const EVENTS = [
@@ -491,6 +653,10 @@ const EVENTS = [
   {lvl:"warning", svc:"Мобильное приложение HR", txt:"6 ошибок входа и регистрации за сегодня"},
   {lvl:"warning", svc:"NPS рассылки", txt:"2 события BigData находятся в повторной обработке"},
   {lvl:"warning", svc:"AvaTracker", txt:"FaceID и геолокация дали 3 ошибки за день"},
+  {lvl:"warning", svc:"Web Kassa", txt:"3 чека в офлайн-очереди ОФД"},
+  {lvl:"warning", svc:"Линии провайдера · Astana Water World", txt:"1 кратковременный разрыв канала"},
+  {lvl:"warning", svc:"Green API", txt:"12 сообщений в очереди отправки"},
+  {lvl:"warning", svc:"Отзывы 2ГИС", txt:"2 новые жалобы без ответа"},
 ];
 
 const LABEL={working:"Работает",warning:"Предупреждение",down:"Не работает",no_data:"Нет данных"};
@@ -498,6 +664,8 @@ const fmt=n=>Math.round(n).toLocaleString("ru-RU");
 const p2=n=>String(n).padStart(2,"0");
 const PARK_PAGE_SIZE=4;
 let parkPage=0;
+const APP_PAGE_SIZE=4;
+let appPage=0;
 
 function dateLabels(){
   const now=new Date();
@@ -580,7 +748,11 @@ function shortName(name){
     .replace("Рестораны QR","QR")
     .replace("Контроль СКУД","СКУД")
     .replace("NPS рассылки","NPS")
-    .replace("КСО Парк","КСО");
+    .replace("КСО Парк","КСО")
+    .replace("Мобильное приложение Касса","Касса")
+    .replace("Отзывы 2ГИС","2ГИС")
+    .replace("Линии провайдера","Линии")
+    .replace("SIP-телефония","SIP");
 }
 
 function renderParkTable(s,delay){
@@ -645,7 +817,7 @@ function renderAppCard(s,delay){
     </div>
     <div class="summary">
       <div class="metric"><span class="big tnum">${fmt(s.today)}</span><span class="unit">${s.unit}</span></div>
-      <div class="meta-line"><span>7 дней: <b class="tnum">${fmt(s.week)}</b></span></div>
+      <div class="meta-line"><span>${s.metaLabel||"7 дней"}: <b class="tnum">${fmt(s.week)}</b></span></div>
     </div>
     <div>
       <div class="app-metrics">${stats}</div>
@@ -658,10 +830,19 @@ function renderAppCard(s,delay){
   </article>`;
 }
 
+function appPageCount(){
+  const appCount=SERVICES.filter(s=>s.type==="app").length;
+  return Math.max(1,Math.ceil(appCount/APP_PAGE_SIZE));
+}
+
 function renderCards(){
-  document.getElementById("grid").innerHTML = SERVICES.map((s,i)=>
-    s.type==="park-table" ? renderParkTable(s,i*45) : renderAppCard(s,i*45)
-  ).join("");
+  const tables=SERVICES.filter(s=>s.type==="park-table");
+  const apps=SERVICES.filter(s=>s.type==="app");
+  const page=appPage%appPageCount();
+  const visibleApps=apps.slice(page*APP_PAGE_SIZE,page*APP_PAGE_SIZE+APP_PAGE_SIZE);
+  const tablesHtml=tables.map((s,i)=>renderParkTable(s,i*45)).join("");
+  const appsHtml=visibleApps.map((s,i)=>renderAppCard(s,(tables.length+i)*45)).join("");
+  document.getElementById("grid").innerHTML=tablesHtml+appsHtml;
 }
 
 function renderStrip(){
@@ -713,6 +894,7 @@ function refresh(){
         }
       });
     }else{
+      if(s.static) return;
       const drift=Math.round((Math.random()-.45)*Math.max(1,s.today*.012));
       s.today=Math.max(0,s.today+drift);
       s.week=Math.max(s.today,s.week+drift);
@@ -730,12 +912,18 @@ function rotateParks(){
   renderCards();
 }
 
+function rotateApps(){
+  appPage=(appPage+1)%appPageCount();
+  renderCards();
+}
+
 renderCards();
 renderStrip();
 renderTicker();
 tick();
 setInterval(tick,1000);
 setInterval(rotateParks,30000);
+setInterval(rotateApps,18000);
 setInterval(refresh,45000);
 </script>
 </body>

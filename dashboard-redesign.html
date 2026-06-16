@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IT Monitoring — умная ротация (прототип)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#EEF2F8;
+    --card:#FFFFFF;
+    --line:#E3E9F2;
+    --line-soft:#EFF3F8;
+    --ink:#101B2D;
+    --ink-2:#5B6B80;
+    --ink-3:#94A2B5;
+    --accent:#2563EB;
+    --accent-2:#0EA5E9;
+    --accent-soft:#EAF1FE;
+    --ok:#12B76A;
+    --ok-soft:#E9FBF1;
+    --warn:#F79009;
+    --warn-soft:#FFF6E6;
+    --down:#F04438;
+    --down-soft:#FFF0EE;
+    --gray:#98A2B3;
+    --gray-soft:#EFF2F6;
+    --shadow:0 1px 2px rgba(16,24,40,.04), 0 12px 30px -24px rgba(16,24,40,.26);
+    --shadow-pop:0 2px 8px rgba(240,68,56,.10), 0 16px 36px -22px rgba(16,24,40,.30);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(1200px 600px at 90% -10%, #E6EEFB 0%, transparent 55%),
+      var(--bg);
+    color:var(--ink);
+    font-family:"Plus Jakarta Sans",system-ui,sans-serif;
+    height:100vh;overflow:hidden;-webkit-font-smoothing:antialiased;
+  }
+  .tnum{font-variant-numeric:tabular-nums}
+
+  .stage{
+    height:100vh;display:grid;
+    grid-template-rows:auto auto 1fr auto;
+    padding:clamp(14px,1.4vw,24px);
+    gap:clamp(9px,.9vw,14px);
+  }
+
+  /* ---------- HEADER ---------- */
+  .head{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:clamp(14px,2vw,28px)}
+  .brand{display:flex;align-items:center;gap:13px;min-width:0}
+  .logo{width:46px;height:46px;border-radius:11px;flex:none;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));box-shadow:0 8px 18px -8px rgba(37,99,235,.6);
+    color:#fff;font-weight:800;font-size:15px}
+  .brand h1{font-size:clamp(20px,1.7vw,28px);font-weight:800;line-height:1}
+  .brand .sub{font-size:11px;color:var(--ink-3);letter-spacing:.6px;text-transform:uppercase;margin-top:5px}
+
+  .verdict{justify-self:center;display:flex;align-items:center;gap:clamp(12px,1.5vw,22px);
+    background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
+    padding:9px clamp(14px,1.4vw,22px)}
+  .ring{position:relative;width:60px;height:60px;flex:none}
+  .ring svg{transform:rotate(-90deg)}
+  .ring .pct{position:absolute;inset:0;display:grid;place-content:center;text-align:center;line-height:1}
+  .ring .pct b{font-size:17px;font-weight:800}
+  .ring .pct small{font-size:9px;color:var(--ink-3);font-weight:700}
+  .vtext{min-width:0}
+  .vtext .big{font-size:clamp(15px,1.35vw,21px);font-weight:800;line-height:1.1}
+  .vtext .row{display:flex;gap:14px;margin-top:5px}
+  .vc{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:800}
+  .vc .d{width:9px;height:9px;border-radius:50%}
+  .vc.ok{color:var(--ok)} .vc.ok .d{background:var(--ok)}
+  .vc.warn{color:var(--warn)} .vc.warn .d{background:var(--warn)}
+  .vc.down{color:var(--down)} .vc.down .d{background:var(--down)}
+  .vc .l{color:var(--ink-3);font-weight:600}
+
+  .clockwrap{text-align:right}
+  .clock{font-size:clamp(26px,2.3vw,40px);font-weight:700;line-height:1}
+  .clock .sec{color:var(--accent)}
+  .datestr{font-size:13px;color:var(--ink-2);margin-top:5px}
+  .refreshed{font-size:11px;color:var(--ink-3);margin-top:3px;display:flex;align-items:center;gap:7px;justify-content:flex-end}
+  .freshdot{width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 2.4s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(18,183,106,.5)}70%{box-shadow:0 0 0 7px rgba(18,183,106,0)}100%{box-shadow:0 0 0 0 rgba(18,183,106,0)}}
+
+  /* ---------- STRIP (обзор всех 15) ---------- */
+  .strip{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:14px;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);
+    padding:8px 14px;min-width:0}
+  .strip .lead{font-size:12px;color:var(--ink-2);font-weight:700;white-space:nowrap}
+  .strip .lead b{color:var(--ink)}
+  .segs{display:flex;gap:6px;flex-wrap:wrap;min-width:0;justify-content:flex-end}
+  .chip{display:inline-flex;align-items:center;gap:6px;height:25px;padding:0 9px;border-radius:7px;
+    border:1px solid var(--line);background:#fff;color:var(--ink-2);font-size:11px;font-weight:700;white-space:nowrap}
+  .chip .cd{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+  .chip.working .cd{background:var(--ok)}
+  .chip.warning{border-color:#FFD89B;color:var(--warn);background:var(--warn-soft)} .chip.warning .cd{background:var(--warn)}
+  .chip.down{border-color:#FFC5C0;color:var(--down);background:var(--down-soft)} .chip.down .cd{background:var(--down)}
+  .chip.no_data{color:var(--gray)} .chip.no_data .cd{background:var(--gray)}
+
+  /* ---------- MAIN ---------- */
+  .main{display:grid;grid-template-rows:minmax(0,1.04fr) minmax(0,.96fr);gap:clamp(9px,.9vw,14px);min-height:0}
+  .rowwrap{display:grid;grid-template-rows:auto 1fr;gap:6px;min-height:0}
+  .caption{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px;min-width:0}
+  .caption .ct{font-size:12px;font-weight:800;color:var(--ink-2);text-transform:uppercase;letter-spacing:.5px;white-space:nowrap}
+  .caption .cn{font-size:12px;color:var(--ink-3);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:8px}
+  .caption .cn .pin{color:var(--warn);font-weight:800}
+  .park-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(9px,.9vw,14px);min-height:0}
+  .app-row{display:grid;gap:clamp(9px,.9vw,14px);min-height:0}
+
+  /* ---------- CARD ---------- */
+  .card{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--ok);
+    border-radius:12px;padding:clamp(11px,.9vw,15px);box-shadow:var(--shadow);
+    display:grid;gap:9px;min-width:0;min-height:0;overflow:hidden;
+    opacity:0;transform:translateY(8px);animation:rise .4s cubic-bezier(.2,.7,.3,1) forwards}
+  @keyframes rise{to{opacity:1;transform:none}}
+  .card.working{border-left-color:#D6E3EF}
+  .card.warning{border-left-color:var(--warn);background:linear-gradient(180deg,var(--warn-soft),#fff 30%)}
+  .card.down{border-left-color:var(--down);background:linear-gradient(180deg,var(--down-soft),#fff 30%);box-shadow:var(--shadow-pop)}
+  .card.no_data{border-left-color:var(--gray)}
+  .card.detail{grid-template-rows:auto auto minmax(0,1fr) auto}
+  .card.app{grid-template-rows:auto auto minmax(0,1fr) auto}
+  .detail-body,.app-body{display:flex;flex-direction:column;gap:9px;min-height:0;overflow:hidden}
+
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+  .head-left{display:flex;align-items:center;gap:9px;min-width:0}
+  .svc-name{font-size:clamp(16px,1.25vw,21px);font-weight:800;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .tag{font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;padding:3px 7px;border-radius:6px;flex:none;white-space:nowrap}
+  .tag.attn{color:var(--down);background:var(--down-soft)}
+  .tag.attn.warn{color:var(--warn);background:var(--warn-soft)}
+  .tag.review{color:var(--ink-3);background:var(--gray-soft)}
+  .tag.core{color:var(--accent);background:var(--accent-soft)}
+  .badge{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:800;white-space:nowrap;flex:none}
+  .badge .bd{width:9px;height:9px;border-radius:50%}
+  .working .badge{color:var(--ok)} .working .badge .bd{background:var(--ok)}
+  .warning .badge{color:var(--warn)} .warning .badge .bd{background:var(--warn)}
+  .down .badge{color:var(--down)} .down .badge .bd{background:var(--down)}
+  .no_data .badge{color:var(--gray)} .no_data .badge .bd{background:var(--gray)}
+
+  .summary{display:grid;grid-template-columns:auto 1fr;align-items:end;gap:14px;min-width:0}
+  .card.detail .summary{grid-template-columns:1fr;align-items:start;gap:6px}
+  .metric{display:flex;align-items:baseline;gap:8px;min-width:0}
+  .metric .big{font-size:clamp(30px,2.9vw,46px);font-weight:800;line-height:.9}
+  .metric .big.pair{font-size:clamp(22px,2vw,34px)}
+  .app .metric .big{font-size:clamp(28px,2.6vw,42px)}
+  .metric .unit{font-size:13px;color:var(--ink-3);font-weight:600;white-space:nowrap}
+  .meta-line{display:flex;align-items:center;justify-content:flex-end;gap:12px;color:var(--ink-2);font-size:12px;min-width:0;white-space:nowrap}
+  .card.detail .meta-line{justify-content:flex-start;flex-wrap:wrap;gap:6px 12px}
+  .meta-line b{color:var(--ink);font-weight:800}
+  .meta-line .bad b{color:var(--down)} .meta-line .mid b{color:var(--warn)}
+
+  /* reason line (что именно не так) */
+  .reason{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;min-width:0;
+    padding:6px 9px;border-radius:8px;background:var(--warn-soft);color:var(--warn)}
+  .reason.down{background:var(--down-soft);color:var(--down)}
+  .reason .ic{font-size:13px;flex:none}
+  .reason span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* park table */
+  .park-table-wrap{min-height:0;overflow:hidden;flex:1}
+  .park-table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12.5px}
+  .park-table th,.park-table td{padding:6px 4px;text-align:right;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+  .park-table th{color:var(--ink-3);font-size:10px;font-weight:800;text-transform:uppercase}
+  .park-table th:first-child,.park-table td:first-child{width:128px;text-align:left}
+  .park-cell{display:flex;align-items:center;gap:6px;min-width:0}
+  .park-cell span:last-child{overflow:hidden;text-overflow:ellipsis}
+  .park-cell.pinned span:last-child{font-weight:800;color:var(--ink)}
+  .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok)}
+  .dot.warn{background:var(--warn)} .dot.down{background:var(--down)} .dot.no_data{background:var(--gray)}
+  .cell{font-weight:700;color:var(--ink)}
+  .cell.warn{color:var(--warn);background:var(--warn-soft)} .cell.down{color:var(--down);background:var(--down-soft)}
+  .cell.no_data{color:var(--gray)}
+  .park-issues{display:flex;align-items:center;gap:8px;min-height:24px;overflow:hidden;flex-wrap:wrap}
+  .issue{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:8px;
+    background:var(--line-soft);color:var(--ink-2);font-size:11px;font-weight:700;white-space:nowrap}
+  .issue.ok{background:var(--ok-soft);color:var(--ok)}
+  .issue.warn{background:var(--warn-soft);color:var(--warn)}
+  .issue.down{background:var(--down-soft);color:var(--down)}
+
+  /* app stats + checks */
+  .app-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+  .stat{padding:8px 10px;min-width:0;border-right:1px solid var(--line-soft)}
+  .stat:last-child{border-right:0}
+  .stat .v{font-size:clamp(18px,1.6vw,23px);font-weight:800;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stat .l{font-size:11px;color:var(--ink-3);font-weight:700;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stat.ok .v{color:var(--ok)} .stat.warn .v{color:var(--warn)} .stat.down .v{color:var(--down)}
+  .check-list{display:grid;align-content:start;min-height:0;overflow:hidden;flex:1}
+  .check{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line-soft);min-width:0}
+  .check:last-child{border-bottom:0}
+  .check .label{font-size:12.5px;color:var(--ink-2);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .state{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;white-space:nowrap}
+  .state .d{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+  .state.ok{color:var(--ok)} .state.warn{color:var(--warn)} .state.warn .d{background:var(--warn)}
+  .state.down{color:var(--down)} .state.down .d{background:var(--down)}
+  .state.no_data{color:var(--gray)} .state.no_data .d{background:var(--gray)}
+
+  .foot{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line-soft);padding-top:9px;color:var(--ink-2);font-size:12px;font-weight:700;min-width:0}
+  .foot b{color:var(--ink)} .foot .mid b{color:var(--warn)} .foot .bad b{color:var(--down)}
+  .fresh-small{color:var(--ink-3);white-space:nowrap}
+
+  /* ---------- TICKER ---------- */
+  .ticker{display:flex;align-items:center;gap:16px;height:clamp(40px,3.4vh,50px);overflow:hidden;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding-left:18px}
+  .ticker .ttag{display:flex;align-items:center;gap:9px;flex:none;font-size:12px;font-weight:800;color:var(--warn);text-transform:uppercase;letter-spacing:.4px}
+  .ticker .ttag .sq{width:9px;height:9px;border-radius:50%;background:var(--warn)}
+  .track-wrap{flex:1;overflow:hidden;height:100%;position:relative}
+  .track{position:absolute;top:0;left:0;height:100%;display:flex;align-items:center;gap:54px;white-space:nowrap;animation:scroll 46s linear infinite}
+  .track:hover{animation-play-state:paused}
+  @keyframes scroll{to{transform:translateX(-50%)}}
+  .ev{display:inline-flex;align-items:center;gap:10px;font-size:14px;color:var(--ink)}
+  .ev .lvl{width:8px;height:8px;border-radius:50%}
+  .ev.warn .lvl{background:var(--warn)} .ev.down .lvl{background:var(--down)}
+  .ev .svc{color:var(--ink-3)}
+
+  @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="stage">
+
+  <header class="head">
+    <div class="brand">
+      <div class="logo">IT</div>
+      <div><h1>IT Monitoring</h1><div class="sub">AVATARIYA · Operations</div></div>
+    </div>
+
+    <div class="verdict">
+      <div class="ring">
+        <svg width="60" height="60" viewBox="0 0 60 60">
+          <circle cx="30" cy="30" r="25" fill="none" stroke="var(--line)" stroke-width="7"/>
+          <circle id="ringArc" cx="30" cy="30" r="25" fill="none" stroke="var(--ok)" stroke-width="7" stroke-linecap="round"/>
+        </svg>
+        <div class="pct"><b id="ringPct">—</b><small>в норме</small></div>
+      </div>
+      <div class="vtext">
+        <div class="big" id="verdictText">—</div>
+        <div class="row">
+          <div class="vc ok"><span class="d"></span><span id="cOk">0</span><span class="l">работают</span></div>
+          <div class="vc warn"><span class="d"></span><span id="cWarn">0</span><span class="l">внимание</span></div>
+          <div class="vc down"><span class="d"></span><span id="cDown">0</span><span class="l">сбой</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="clockwrap">
+      <div class="clock tnum" id="clock">--:--<span class="sec">:--</span></div>
+      <div class="datestr" id="date"></div>
+      <div class="refreshed"><span class="freshdot"></span>обновлено <span class="tnum" id="updated">--:--</span></div>
+    </div>
+  </header>
+
+  <div class="strip">
+    <div class="lead">Все сервисы <b id="svcCount">15</b>:</div>
+    <div class="segs" id="segs"></div>
+  </div>
+
+  <main class="main">
+    <div class="rowwrap">
+      <div class="caption">
+        <div class="ct">Парки · бизнес-метрики</div>
+        <div class="cn"><span class="pin">проблемные парки закреплены</span> · остальные листаются каждые 30с</div>
+      </div>
+      <section class="park-row" id="parkRow"></section>
+    </div>
+    <div class="rowwrap">
+      <div class="caption">
+        <div class="ct">Сервисы и интеграции</div>
+        <div class="cn" id="appCaption"></div>
+      </div>
+      <section class="app-row" id="appRow"></section>
+    </div>
+  </main>
+
+  <footer class="ticker">
+    <span class="ttag"><span class="sq"></span>События</span>
+    <div class="track-wrap"><div class="track" id="track"></div></div>
+  </footer>
+
+</div>
+
+<script>
+/* ====== ДАННЫЕ (мок, как в index.html) ====== */
+const SERVICES = [
+  { name:"Рестораны QR", status:"working", type:"park-table", unit:"заходов", updated:"14:30", errors:0,
+    rows:[
+      {park:"Almaty Rock World", values:[48,52,56,54,59,57,68]},
+      {park:"Almaty Ice World", values:[39,42,46,44,47,49,54]},
+      {park:"Almaty Water World", values:[61,64,66,65,67,70,82]},
+      {park:"Almaty Magic Forest", values:[30,32,34,33,32,28,41]},
+      {park:"Astana Water World", values:[51,53,55,56,58,61,57]},
+      {park:"Karaganda Rock World", values:[44,45,46,48,50,47,49]},
+      {park:"Taraz Ice World", values:[31,33,34,35,36,37,36]},
+      {park:"Shymkent Ice World", values:[39,41,42,43,45,46,44]},
+    ],
+    issues:[{tone:"ok", text:"QR открывается во всех парках"}] },
+  { name:"КСО Парк", status:"warning", type:"park-table", unit:"чеков", updated:"14:20", errors:5,
+    rows:[
+      {park:"Almaty Rock World", values:[74,76,82,80,76,84,86]},
+      {park:"Almaty Ice World", values:[61,65,62,68,44,70,42], states:{4:"warn",6:"warn"}},
+      {park:"Almaty Water World", values:[88,91,94,100,98,104,103], states:{6:"warn"}},
+      {park:"Almaty Magic Forest", values:[63,64,64,70,82,60,89]},
+      {park:"Astana Water World", values:[66,68,70,72,80,81,73]},
+      {park:"Karaganda Rock World", values:[58,61,63,64,68,71,67]},
+      {park:"Taraz Ice World", values:[43,45,48,52,56,58,55]},
+      {park:"Shymkent Ice World", values:[49,52,55,58,61,64,61]},
+    ],
+    issues:[
+      {tone:"warn", text:"Ice World: 2 кассы на повторной синхронизации"},
+      {tone:"warn", text:"Water World: 3 ошибки фискального ответа"},
+    ] },
+  { name:"Контроль СКУД", status:"warning", type:"park-table", unit:"вход/выход", updated:"14:28", errors:5,
+    rows:[
+      {park:"Almaty Rock World", values:[[320,318],[335,333],[342,340],[350,349],[360,358],[368,367],[380,379]]},
+      {park:"Almaty Ice World", values:[[270,269],[278,276],[286,284],[296,295],[302,301],[306,304],[304,302]]},
+      {park:"Almaty Water World", values:[[380,377],[402,399],[410,406],[424,421],[418,416],[430,426],[410,402]], states:{6:"down"}},
+      {park:"Almaty Magic Forest", values:[[120,118],[110,109],[112,110],[110,109],[125,124],[106,105],[146,145]]},
+      {park:"Astana Water World", values:[[240,238],[252,251],[260,258],[266,264],[275,274],[281,279],[289,288]]},
+      {park:"Karaganda Rock World", values:[[210,208],[218,216],[225,223],[232,231],[240,238],[246,244],[251,250]]},
+      {park:"Taraz Ice World", values:[[150,148],[154,153],[160,159],[166,164],[170,169],[173,172],[176,175]]},
+      {park:"Shymkent Ice World", values:[[195,193],[200,199],[207,205],[214,212],[218,217],[220,219],[222,221]]},
+    ],
+    issues:[
+      {tone:"down", text:"Water World: 1 турникет offline"},
+      {tone:"warn", text:"5 отказов доступа за день"},
+    ] },
+  { name:"NPS рассылки", status:"working", type:"app", today:180, unit:"отправлено", week:970, errors:2, updated:"14:28",
+    stats:[{label:"доставлено", value:"176", tone:"ok"},{label:"ответили", value:"42"},{label:"NPS", value:"+64", tone:"ok"}],
+    checks:[{label:"BigData API", value:"online", state:"ok"},{label:"Очередь отправки", value:"2 retry", state:"warn"},{label:"CRM webhooks", value:"stable", state:"ok"}] },
+  { name:"AvaTracker", status:"working", type:"app", today:180, unit:"отметок", week:1260, errors:3, updated:"14:30",
+    stats:[{label:"сотрудники", value:"92"},{label:"опоздания", value:"12", tone:"warn"},{label:"пропуски", value:"3", tone:"warn"}],
+    checks:[{label:"FaceID", value:"1 ошибка", state:"warn"},{label:"Геолокация", value:"2 ошибки", state:"warn"},{label:"Журнал смен", value:"online", state:"ok"}] },
+  { name:"Мобильное приложение", status:"working", type:"app", today:210, unit:"чеков", week:1480, errors:2, updated:"14:24",
+    stats:[{label:"сумма чеков", value:"1.89M"},{label:"средний чек", value:"9000"},{label:"оплаты", value:"208/210", tone:"ok"}],
+    checks:[{label:"API заказов", value:"online", state:"ok"},{label:"Платежи", value:"2 ошибки", state:"warn"},{label:"Push-события", value:"online", state:"ok"}] },
+  { name:"Мобильное приложение HR", status:"warning", type:"app", today:35, unit:"регистраций", week:210, errors:6, updated:"14:22",
+    stats:[{label:"активность", value:"180"},{label:"ошибки входа", value:"4", tone:"warn"},{label:"ошибки регистрации", value:"2", tone:"warn"}],
+    checks:[{label:"Авторизация", value:"warning", state:"warn"},{label:"Регистрация", value:"2 ошибки", state:"warn"},{label:"Профили", value:"online", state:"ok"}] },
+  { name:"Мобильное приложение Касса", status:"working", type:"app", today:156, unit:"чеков", week:1080, errors:1, updated:"14:26",
+    stats:[{label:"сумма чеков", value:"1.4M"},{label:"средний чек", value:"9000"},{label:"фискализация", value:"155/156", tone:"ok"}],
+    checks:[{label:"Фискализация", value:"online", state:"ok"},{label:"WebKassa API", value:"online", state:"ok"},{label:"Платежи", value:"online", state:"ok"}] },
+  { name:"Отзывы 2ГИС", status:"warning", type:"app", today:18, unit:"отзывов", week:96, errors:0, updated:"14:15",
+    stats:[{label:"рейтинг", value:"4.6", tone:"ok"},{label:"жалобы", value:"3", tone:"warn"},{label:"не обработано", value:"2", tone:"warn"}],
+    checks:[{label:"2ГИС API", value:"online", state:"ok"},{label:"Парсер", value:"online", state:"ok"},{label:"Последний отзыв", value:"5 мин", state:"ok"}] },
+  { name:"Green API", status:"working", type:"app", today:540, unit:"сообщений", week:3800, errors:4, updated:"14:27",
+    stats:[{label:"доставлено", value:"536", tone:"ok"},{label:"очередь", value:"12", tone:"warn"},{label:"инстанс", value:"authorized", tone:"ok"}],
+    checks:[{label:"Инстанс", value:"authorized", state:"ok"},{label:"Очередь отправки", value:"12 в очереди", state:"warn"},{label:"Webhooks", value:"online", state:"ok"}] },
+  { name:"SMSC", status:"working", type:"app", today:320, unit:"SMS", week:2150, errors:2, updated:"14:25",
+    stats:[{label:"доставлено", value:"318", tone:"ok"},{label:"баланс", value:"12 400 ₸"},{label:"ошибки", value:"2", tone:"warn"}],
+    checks:[{label:"SMSC API", value:"online", state:"ok"},{label:"Баланс", value:"норма", state:"ok"},{label:"Отчёты доставки", value:"online", state:"ok"}] },
+  { name:"Web Kassa", status:"warning", type:"app", today:612, unit:"чеков", week:4300, errors:3, updated:"14:24",
+    stats:[{label:"успешно", value:"609", tone:"ok"},{label:"офлайн-очередь", value:"3", tone:"warn"},{label:"токен", value:"активен", tone:"ok"}],
+    checks:[{label:"WebKassa API", value:"online", state:"ok"},{label:"Токен", value:"активен", state:"ok"},{label:"Офлайн-очередь", value:"3 чека", state:"warn"}] },
+  { name:"Линии провайдера", status:"working", type:"app", static:true, today:63, unit:"линий online", metaLabel:"всего", week:64, errors:1, updated:"14:29",
+    stats:[{label:"средний пинг", value:"24 мс", tone:"ok"},{label:"потери", value:"0.2%", tone:"ok"},{label:"разрывов", value:"1", tone:"warn"}],
+    checks:[{label:"Основной канал", value:"online", state:"ok"},{label:"Резервный канал", value:"online", state:"ok"},{label:"Astana Water World", value:"1 разрыв", state:"warn"}] },
+  { name:"Big Data", status:"working", type:"app", today:42000, unit:"событий", week:295000, errors:1, updated:"14:28",
+    stats:[{label:"лаг данных", value:"2 мин", tone:"ok"},{label:"ETL jobs", value:"8/8", tone:"ok"},{label:"latency", value:"180 мс", tone:"ok"}],
+    checks:[{label:"API", value:"online", state:"ok"},{label:"ETL пайплайны", value:"online", state:"ok"},{label:"Свежесть данных", value:"2 мин", state:"ok"}] },
+  { name:"SIP-телефония", status:"working", type:"app", today:248, unit:"звонков", week:1640, errors:0, updated:"14:29",
+    stats:[{label:"входящие", value:"150"},{label:"исходящие", value:"98"},{label:"пропущено", value:"12", tone:"warn"}],
+    checks:[{label:"Регистрация транка", value:"online", state:"ok"},{label:"Каналы", value:"18/30", state:"ok"},{label:"Качество (MOS)", value:"4.2", state:"ok"}] },
+];
+
+const EVENTS = [
+  {lvl:"down", svc:"Контроль СКУД · Almaty Water World", txt:"1 турникет offline, входы идут через соседнюю группу"},
+  {lvl:"warning", svc:"КСО Парк · Almaty Ice World", txt:"2 кассы ждут повторную синхронизацию"},
+  {lvl:"warning", svc:"Мобильное приложение HR", txt:"6 ошибок входа и регистрации за сегодня"},
+  {lvl:"warning", svc:"NPS рассылки", txt:"2 события BigData находятся в повторной обработке"},
+  {lvl:"warning", svc:"AvaTracker", txt:"FaceID и геолокация дали 3 ошибки за день"},
+  {lvl:"warning", svc:"Web Kassa", txt:"3 чека в офлайн-очереди ОФД"},
+  {lvl:"warning", svc:"Линии провайдера · Astana Water World", txt:"1 кратковременный разрыв канала"},
+  {lvl:"warning", svc:"Green API", txt:"12 сообщений в очереди отправки"},
+  {lvl:"warning", svc:"Отзывы 2ГИС", txt:"2 новые жалобы без ответа"},
+];
+
+/* ====== ХЕЛПЕРЫ ====== */
+const LABEL={working:"Работает",warning:"Внимание",down:"Сбой",no_data:"Нет данных"};
+const fmt=n=>Math.round(n).toLocaleString("ru-RU");
+const p2=n=>String(n).padStart(2,"0");
+const isPair=v=>Array.isArray(v);
+const APP_SLOTS=4, PARK_SLOTS=4;
+let appPage=0, parkPage=0;
+
+function plural(n,forms){const a=Math.abs(n)%100,b=a%10;return forms[(a>10&&a<20)?2:(b>1&&b<5)?1:(b===1)?0:2];}
+function rowState(r,i){return r.states&&r.states[i]?r.states[i]:"ok";}
+function latestState(r){return rowState(r,r.values.length-1);}
+function errClass(e){return e===0?"":e>=5?"bad":"mid";}
+function shortName(n){
+  return n.replace("Мобильное приложение HR","Прил. HR").replace("Мобильное приложение Касса","Прил. Касса")
+    .replace("Мобильное приложение","Прил. Заказы").replace("Контроль СКУД","СКУД").replace("Рестораны QR","QR")
+    .replace("NPS рассылки","NPS").replace("КСО Парк","КСО").replace("Отзывы 2ГИС","2ГИС")
+    .replace("Линии провайдера","Линии").replace("SIP-телефония","SIP");
+}
+function rotate(arr,page,n){
+  if(arr.length<=n) return arr.slice();
+  const start=(page*n)%arr.length, out=[];
+  for(let i=0;i<n;i++) out.push(arr[(start+i)%arr.length]);
+  return out;
+}
+
+/* агрегаты */
+function totalPair(rows){let i=0,o=0;rows.forEach(r=>{const v=r.values[r.values.length-1];i+=v[0];o+=v[1];});return [i,o];}
+function totalSum(rows){let s=0;rows.forEach(r=>s+=r.values[r.values.length-1]);return s;}
+function isPairTable(s){return isPair(s.rows[0].values[0]);}
+function todayLabel(s){
+  if(s.type==="app")return {text:fmt(s.today),pair:false};
+  if(isPairTable(s)){const[i,o]=totalPair(s.rows);return {text:`${fmt(i)}/${fmt(o)}`,pair:true};}
+  return {text:fmt(totalSum(s.rows)),pair:false};
+}
+function weekLabel(s){
+  if(s.type==="app")return fmt(s.week);
+  if(isPairTable(s)){let i=0,o=0;s.rows.forEach(r=>r.values.forEach(v=>{i+=v[0];o+=v[1];}));return `${fmt(i)}/${fmt(o)}`;}
+  let w=0;s.rows.forEach(r=>r.values.forEach(v=>w+=v));return fmt(w);
+}
+function fmtCell(v){return isPair(v)?`${fmt(v[0])}/${fmt(v[1])}`:fmt(v);}
+
+/* ====== УМНАЯ РОТАЦИЯ: парки ====== */
+function smartParkRows(s){
+  const probs=s.rows.filter(r=>latestState(r)!=="ok");
+  const healthy=s.rows.filter(r=>latestState(r)==="ok");
+  let shown;
+  if(probs.length>=PARK_SLOTS) shown=rotate(probs,parkPage,PARK_SLOTS);
+  else shown=probs.concat(rotate(healthy,parkPage,Math.min(PARK_SLOTS-probs.length,healthy.length)));
+  return {shown,probSet:new Set(probs),healthyCount:healthy.length};
+}
+
+/* ====== РЕНДЕР: парк-карта ====== */
+function dateLabels(){
+  const now=new Date();
+  return Array.from({length:7},(_,i)=>{const d=new Date(now);d.setDate(now.getDate()-(6-i));return `${p2(d.getDate())}.${p2(d.getMonth()+1)}`;});
+}
+function renderParkCard(s,delay){
+  const dates=dateLabels();
+  const {shown,probSet}=smartParkRows(s);
+  const t=todayLabel(s);
+  const reason = s.status!=="working" ? `<div class="reason ${s.status==="down"?"down":""}"><span class="ic">${s.status==="down"?"●":"▲"}</span><span>${s.issues.find(i=>i.tone!=="ok")?.text||"повышенное число ошибок"}</span></div>` : "";
+  const head=dates.map(d=>`<th>${d}</th>`).join("");
+  const body=shown.map(r=>{
+    const st=latestState(r), pinned=probSet.has(r);
+    const cells=r.values.map((v,i)=>{const cs=rowState(r,i);return `<td class="cell ${cs==="ok"?"":cs} tnum">${fmtCell(v)}</td>`;}).join("");
+    return `<tr><td><span class="park-cell ${pinned?"pinned":""}"><span class="dot ${st==="ok"?"":st}"></span><span>${r.park}</span></span></td>${cells}</tr>`;
+  }).join("");
+  const issues=s.issues.map(i=>`<span class="issue ${i.tone}">${i.text}</span>`).join("");
+  const tag = s.status!=="working" ? `<span class="tag attn ${s.status==="down"?"":"warn"}">требует внимания</span>` : `<span class="tag core">парки</span>`;
+  return `<article class="card detail ${s.status}" style="animation-delay:${delay}ms">
+    <div class="card-head">
+      <div class="head-left"><span class="svc-name" title="${s.name}">${s.name}</span>${tag}</div>
+      <div class="badge"><span class="bd"></span>${LABEL[s.status]}</div>
+    </div>
+    <div class="summary">
+      <div class="metric"><span class="big tnum ${t.pair?"pair":""}">${t.text}</span><span class="unit">${s.unit} сегодня</span></div>
+      <div class="meta-line">
+        <span>7 дней: <b class="tnum">${weekLabel(s)}</b></span>
+        <span>Парки: <b>${s.rows.length}</b></span>
+        <span class="${errClass(s.errors)}">Ошибки: <b>${s.errors}</b></span>
+      </div>
+    </div>
+    <div class="detail-body">
+      ${reason}
+      <div class="park-table-wrap">
+        <table class="park-table"><thead><tr><th>Парк</th>${head}</tr></thead><tbody>${body}</tbody></table>
+      </div>
+    </div>
+    <div class="park-issues">${issues}</div>
+  </article>`;
+}
+
+/* ====== РЕНДЕР: app-карта ====== */
+function renderAppCard(s,delay,pinned){
+  const stats=s.stats.map(st=>`<div class="stat ${st.tone||""}"><div class="v tnum">${st.value}</div><div class="l">${st.label}</div></div>`).join("");
+  const checks=s.checks.map(c=>`<div class="check"><span class="label">${c.label}</span><span class="state ${c.state}"><span class="d"></span>${c.value}</span></div>`).join("");
+  let tag;
+  if(s.status!=="working") tag=`<span class="tag attn ${s.status==="down"?"":"warn"}">требует внимания</span>`;
+  else tag=`<span class="tag review">обзор</span>`;
+  const bad=s.checks.find(c=>c.state!=="ok");
+  const reason = s.status!=="working" && bad ? `<div class="reason ${s.status==="down"?"down":""}"><span class="ic">▲</span><span>${bad.label}: ${bad.value}</span></div>` : "";
+  return `<article class="card app ${s.status}" style="animation-delay:${delay}ms">
+    <div class="card-head">
+      <div class="head-left"><span class="svc-name" title="${s.name}">${s.name}</span>${tag}</div>
+      <div class="badge"><span class="bd"></span>${LABEL[s.status]}</div>
+    </div>
+    <div class="summary">
+      <div class="metric"><span class="big tnum">${fmt(s.today)}</span><span class="unit">${s.unit}</span></div>
+      <div class="meta-line"><span>${s.metaLabel||"7 дней"}: <b class="tnum">${fmt(s.week)}</b></span></div>
+    </div>
+    <div class="app-body">
+      ${reason}
+      <div class="app-metrics">${stats}</div>
+      <div class="check-list">${checks}</div>
+    </div>
+    <div class="foot"><span class="${errClass(s.errors)}">Ошибки: <b>${s.errors}</b></span><span class="fresh-small">обновлено <span class="tnum">${s.updated}</span></span></div>
+  </article>`;
+}
+
+/* ====== УМНАЯ РОТАЦИЯ: app-сервисы ====== */
+function visibleApps(){
+  const apps=SERVICES.filter(s=>s.type==="app");
+  const pinned=apps.filter(s=>s.status!=="working");
+  const healthy=apps.filter(s=>s.status==="working");
+  let shown, hwin=[0,0];
+  if(pinned.length>=APP_SLOTS){
+    shown=rotate(pinned,appPage,APP_SLOTS);
+  }else{
+    const need=APP_SLOTS-pinned.length;
+    const hShow=rotate(healthy,appPage,Math.min(need,healthy.length));
+    shown=pinned.concat(hShow);
+    if(healthy.length>need){const st=(appPage*need)%healthy.length;hwin=[st+1,Math.min(st+need,healthy.length)];}
+    else hwin=[1,healthy.length];
+  }
+  return {shown,pinnedCount:pinned.length,healthyCount:healthy.length,hwin};
+}
+
+/* ====== СБОРКА ====== */
+function renderCards(){
+  const tables=SERVICES.filter(s=>s.type==="park-table");
+  document.getElementById("parkRow").innerHTML=tables.map((s,i)=>renderParkCard(s,i*60)).join("");
+
+  const {shown,pinnedCount,healthyCount,hwin}=visibleApps();
+  const appRow=document.getElementById("appRow");
+  appRow.style.gridTemplateColumns=`repeat(${Math.max(shown.length,1)},minmax(0,1fr))`;
+  appRow.innerHTML=shown.map((s,i)=>renderAppCard(s,(tables.length+i)*60,s.status!=="working")).join("");
+
+  document.getElementById("appCaption").innerHTML=
+    `<span class="pin">${pinnedCount} закреплено (проблемные)</span> · обзор здоровых ${hwin[0]}–${hwin[1]} из ${healthyCount} · смена каждые 18с`;
+}
+
+function renderStrip(){
+  const order={down:0,warning:1,no_data:2,working:3};
+  const sorted=[...SERVICES].sort((a,b)=>order[a.status]-order[b.status]);
+  document.getElementById("segs").innerHTML=sorted.map(s=>`<span class="chip ${s.status}" title="${s.name} — ${LABEL[s.status]}"><span class="cd"></span>${shortName(s.name)}</span>`).join("");
+  document.getElementById("svcCount").textContent=SERVICES.length;
+}
+
+function renderVerdict(){
+  const ok=SERVICES.filter(s=>s.status==="working").length;
+  const warn=SERVICES.filter(s=>s.status==="warning").length;
+  const down=SERVICES.filter(s=>s.status==="down").length;
+  const total=SERVICES.length;
+  document.getElementById("cOk").textContent=ok;
+  document.getElementById("cWarn").textContent=warn;
+  document.getElementById("cDown").textContent=down;
+  const pct=Math.round(ok/total*100);
+  document.getElementById("ringPct").textContent=pct+"%";
+  const C=2*Math.PI*25;
+  const arc=document.getElementById("ringArc");
+  arc.setAttribute("stroke-dasharray",C.toFixed(1));
+  arc.setAttribute("stroke-dashoffset",(C*(1-ok/total)).toFixed(1));
+  const col=down>0?"var(--down)":warn>0?"var(--warn)":"var(--ok)";
+  arc.setAttribute("stroke",col);
+  const v=document.getElementById("verdictText");
+  const n=down+warn;
+  v.textContent = down>0
+      ? `${n} ${plural(n,["сервис требует","сервиса требуют","сервисов требуют"])} внимания · ${down} ${plural(down,["критический","критических","критических"])}`
+    : warn>0
+      ? `${warn} ${plural(warn,["сервис требует","сервиса требуют","сервисов требуют"])} внимания`
+    : "Все системы в норме";
+  v.style.color=col;
+}
+
+function renderTicker(){
+  const one=EVENTS.map(e=>`<span class="ev ${e.lvl}"><span class="lvl"></span><b>${e.svc}</b><span class="svc"> — ${e.txt}</span></span>`).join("");
+  document.getElementById("track").innerHTML=one+one;
+}
+
+/* ====== ЧАСЫ ====== */
+const M=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
+const W=["воскресенье","понедельник","вторник","среда","четверг","пятница","суббота"];
+function tick(){
+  const d=new Date();
+  document.getElementById("clock").innerHTML=`${p2(d.getHours())}:${p2(d.getMinutes())}<span class="sec">:${p2(d.getSeconds())}</span>`;
+  const wd=W[d.getDay()];
+  document.getElementById("date").textContent=`${wd[0].toUpperCase()+wd.slice(1)}, ${d.getDate()} ${M[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/* ====== МОК-ОБНОВЛЕНИЕ ====== */
+function refresh(){
+  SERVICES.forEach(s=>{
+    if(s.type==="park-table"){
+      s.rows.forEach(r=>{
+        const last=r.values.length-1; if(rowState(r,last)==="down")return;
+        const v=r.values[last];
+        if(isPair(v)) r.values[last]=[Math.max(0,v[0]+Math.round((Math.random()-.45)*Math.max(1,v[0]*.01))),Math.max(0,v[1]+Math.round((Math.random()-.45)*Math.max(1,v[1]*.01)))];
+        else r.values[last]=Math.max(0,v+Math.round((Math.random()-.45)*Math.max(1,v*.01)));
+      });
+    }else if(!s.static){
+      const drift=Math.round((Math.random()-.45)*Math.max(1,s.today*.012));
+      s.today=Math.max(0,s.today+drift); s.week=Math.max(s.today,s.week+drift);
+    }
+  });
+  renderCards();renderStrip();renderVerdict();
+  const d=new Date();document.getElementById("updated").textContent=`${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+function rotateApps(){appPage++;renderCards();}
+function rotateParks(){parkPage++;renderCards();}
+
+renderCards();renderStrip();renderVerdict();renderTicker();tick();
+document.getElementById("updated").textContent=(()=>{const d=new Date();return `${p2(d.getHours())}:${p2(d.getMinutes())}`;})();
+setInterval(tick,1000);
+setInterval(rotateApps,18000);
+setInterval(rotateParks,30000);
+setInterval(refresh,45000);
+</script>
+</body>
+</html>
