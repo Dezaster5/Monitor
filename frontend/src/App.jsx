@@ -146,15 +146,8 @@ function visibleApps(apps, page) {
     remaining -= 1;
   }
 
-  const fixedProblems = pinned.slice(0, Math.min(problemSlots, APP_PROBLEM_SLOTS));
-  const extraProblems = rotate(
-    pinned.slice(APP_PROBLEM_SLOTS),
-    page,
-    Math.max(0, problemSlots - fixedProblems.length),
-  );
-
   return {
-    shown: fixedProblems.concat(extraProblems, rotate(healthy, page, healthySlots)),
+    shown: rotate(pinned, page, problemSlots).concat(rotate(healthy, page, healthySlots)),
     pinnedCount: pinned.length,
     healthyCount: healthy.length,
     problemSlots,
@@ -257,7 +250,7 @@ function App() {
           <div className="caption">
             <div className="ct">Сервисы и интеграции</div>
             <div className="cn">
-              <span className="pin">{Math.min(appSelection.problemSlots, APP_PROBLEM_SLOTS)} проблемных закреплено</span>
+              <span className="pin">{appSelection.problemSlots} проблемных в кадре</span>
               {" · "}
               {appSelection.healthySlots} здоровых в кадре
               {" · "}
