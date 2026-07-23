@@ -10,8 +10,11 @@ from .external_services import (
     build_bigdata_payload,
     build_bitrix_reviews_payload,
     build_mobile_app_payload,
+    build_mobile_kassa_payload,
     build_smsc_payload,
+    bigdata_cash_register_url,
     bigdata_order_url,
+    bigdata_read_order_url,
     mobile_analytics_url,
     probe_http,
     smsc_uz_send_url,
@@ -167,6 +170,33 @@ class ExternalBusinessPayloadTests(TestCase):
         self.assertNotIn("guest_phone", str(payload))
         self.assertNotIn("+77000000000", str(payload))
 
+    def test_mobile_kassa_combines_payment_health_and_filtered_orders_without_pii(self):
+        today_stamp = self.checked_at.isoformat()
+        payload = build_mobile_kassa_payload(
+            [
+                {
+                    "status": 2,
+                    "fact_sum": "1200.50",
+                    "c_created": today_stamp,
+                    "guest_phone": "+77000000000",
+                },
+                {"status": 1, "fact_sum": "500", "c_created": today_stamp},
+            ],
+            self.period,
+            [{"id": 5, "name": "Almaty Rock World"}],
+            {"id": 5000266, "park": 5, "name": "Мобильная касса ИП Абзал"},
+            5000266,
+            self.checked_at,
+            {},
+        )
+
+        self.assertEqual(payload["status"], Status.WARNING)
+        self.assertEqual(payload["today"], 1)
+        self.assertEqual(payload["summary"]["fiscalization"]["amount_today"], 1200.5)
+        self.assertEqual(payload["summary"]["park"]["name"], "Almaty Rock World")
+        self.assertNotIn("guest_phone", str(payload))
+        self.assertNotIn("ИП Абзал", str(payload))
+
     def test_smsc_warns_on_low_balance_and_records_read_only_probe(self):
         payload = build_smsc_payload(
             4500,
@@ -191,6 +221,18 @@ class ExternalBusinessPayloadTests(TestCase):
         self.assertEqual(
             bigdata_order_url("https://api.avatariya.com/api/v1/order/read/"),
             "https://api.avatariya.com/api/v1/order/read/",
+        )
+        self.assertEqual(
+            bigdata_read_order_url("https://api.avatariya.com"),
+            "https://api.avatariya.com/api/v1/order/read/",
+        )
+        self.assertEqual(
+            bigdata_read_order_url("https://api.avatariya.com/api/v1/order/"),
+            "https://api.avatariya.com/api/v1/order/read/",
+        )
+        self.assertEqual(
+            bigdata_cash_register_url("https://api.avatariya.com", 5000266),
+            "https://api.avatariya.com/api/v1/cash_register/5000266/",
         )
         self.assertEqual(
             mobile_analytics_url("https://app.avatariya.com/api/achievements/analytics/"),

@@ -38,6 +38,9 @@ KSO_DEFAULT_URL = "https://api.avatariya.com/api/v1/order/"
 NPS_DEFAULT_URL = "https://api.avatariya.com/api/v1/nps_mailings/statistics/"
 BIGDATA_DEFAULT_URL = "https://api.avatariya.com"
 MOBILE_ANALYTICS_DEFAULT_URL = "https://app.avatariya.com/api/achievements/analytics/"
+MOBILE_KASSA_DEFAULT_URL = "https://queue.killer.avatariya.com/api/payment/auth/parks/"
+MOBILE_KASSA_DEFAULT_CITY_ID = 2
+MOBILE_KASSA_DEFAULT_CASH_REGISTER_ID = 5000266
 SMSC_KZ_BALANCE_URL = "https://smsc.kz/sys/balance.php"
 SMSC_UZ_DEFAULT_URL = "https://send.smsxabar.uz/broker-api"
 BITRIX_REVIEWS_SOURCE_URL = "https://avatariya.bitrix24.kz/"
@@ -81,6 +84,7 @@ def poll_all_external_services() -> list[dict]:
         poll_gis_reviews(),
         poll_bigdata(),
         poll_mobile_app(),
+        poll_mobile_kassa(),
         poll_smsc(),
     ]
 
@@ -460,6 +464,114 @@ def poll_mobile_app() -> dict:
     return payload
 
 
+def poll_mobile_kassa() -> dict:
+    started_at = timezone.now()
+    payment_api_url = (
+        os.environ.get("MOBILE_KASSA_API", MOBILE_KASSA_DEFAULT_URL).strip()
+        or MOBILE_KASSA_DEFAULT_URL
+    )
+    city_id = positive_int_env("MOBILE_KASSA_CITY_ID", MOBILE_KASSA_DEFAULT_CITY_ID)
+    cash_register_id = positive_int_env(
+        "MOBILE_KASSA_CASH_REGISTER_ID",
+        MOBILE_KASSA_DEFAULT_CASH_REGISTER_ID,
+    )
+    bigdata_url = os.environ.get("BIGDATA_API", BIGDATA_DEFAULT_URL).strip() or BIGDATA_DEFAULT_URL
+    service = ensure_service(
+        "mobile_kassa",
+        name="Мобильная касса",
+        endpoint="mobile-app-kassa",
+        service_type=ServiceType.APP,
+        unit="чеков",
+        source_url=payment_api_url,
+        config={
+            "mode": "mobile_kassa_payment_and_bigdata",
+            "orders_token_env": "BIGDATA_API_TOKEN",
+            "period_days": 7,
+            "source": "mobile_app",
+            "city_id": city_id,
+            "cash_register_id": cash_register_id,
+            "max_pages_per_day": 20,
+        },
+    )
+    started_clock = monotonic()
+    period = date_period(started_at, int(service.config.get("period_days", 7)))
+    parks = []
+    cash_register = {}
+    orders = []
+    pages_read = 0
+    component_errors = {}
+    http_status = None
+
+    try:
+        parks_response, http_status = request_json(
+            service.source_url,
+            params={"city_id": city_id},
+            timeout=service.timeout_seconds,
+        )
+        parks = mobile_kassa_parks(parks_response)
+    except ExternalPollError as exc:
+        component_errors["payment_api"] = exc
+
+    try:
+        token = required_env(service.config.get("orders_token_env", "BIGDATA_API_TOKEN"))
+        cash_register, http_status = request_json(
+            bigdata_cash_register_url(bigdata_url, cash_register_id),
+            bearer_token=token,
+            timeout=service.timeout_seconds,
+        )
+        if not isinstance(cash_register, dict) or number(cash_register.get("id")) != cash_register_id:
+            raise ExternalPollError(
+                f"BigData не подтвердил кассу {cash_register_id}",
+                code="MOBILE_KASSA_REGISTER_INVALID",
+            )
+        orders, http_status, pages_read = fetch_mobile_kassa_orders(
+            bigdata_read_order_url(bigdata_url),
+            token,
+            service.config.get("source", "mobile_app"),
+            cash_register_id,
+            period,
+            timeout=service.timeout_seconds,
+            max_pages_per_day=int(service.config.get("max_pages_per_day", 20)),
+        )
+    except ExternalPollError as exc:
+        component_errors["bigdata"] = exc
+
+    if len(component_errors) == 2:
+        error = ExternalPollError(
+            "Payment API и BigData мобильной кассы недоступны",
+            code="MOBILE_KASSA_ALL_COMPONENTS_DOWN",
+            http_status=next(
+                (item.http_status for item in component_errors.values() if item.http_status),
+                None,
+            ),
+        )
+        payload = error_payload(service, error, started_at)
+        http_status = error.http_status
+    else:
+        payload = build_mobile_kassa_payload(
+            orders,
+            period,
+            parks,
+            cash_register,
+            cash_register_id,
+            started_at,
+            component_errors,
+        )
+        error = next(iter(component_errors.values()), None)
+
+    request_params = {
+        "city_id": city_id,
+        "cash_register_id": cash_register_id,
+        "source": service.config.get("source", "mobile_app"),
+        "date_from": period[0].isoformat(),
+        "date_to": period[-1].isoformat(),
+        "order_pages_read": pages_read,
+        "component_errors": sorted(component_errors),
+    }
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
 def poll_smsc() -> dict:
     started_at = timezone.now()
     service = ensure_service(
@@ -784,6 +896,68 @@ def fetch_recent_orders(source_url, token, source, period_from, *, timeout, max_
             )
 
     return orders, status, pages_read
+
+
+def fetch_mobile_kassa_orders(
+    source_url,
+    token,
+    source,
+    cash_register_id,
+    period,
+    *,
+    timeout,
+    max_pages_per_day,
+):
+    orders = []
+    pages_read = 0
+    status = None
+    for day in period:
+        params = {
+            "source": source,
+            "c_created_date": day.isoformat(),
+            "page": 1,
+        }
+        first, status = request_json(
+            source_url,
+            params=params,
+            bearer_token=token,
+            timeout=timeout,
+        )
+        first_rows = paginated_results(first, "BigData API заказов")
+        page_size = max(1, len(first_rows))
+        last_page = max(1, math.ceil(number(first.get("count")) / page_size))
+        if last_page > max_pages_per_day:
+            raise ExternalPollError(
+                f"Превышен лимит страниц заказов за {day.isoformat()}",
+                code="MOBILE_KASSA_PAGE_LIMIT",
+            )
+
+        pages_read += 1
+        orders.extend(
+            row for row in first_rows
+            if order_cash_register_id(row) == cash_register_id
+        )
+        for page in range(2, last_page + 1):
+            body, status = request_json(
+                source_url,
+                params={**params, "page": page},
+                bearer_token=token,
+                timeout=timeout,
+            )
+            pages_read += 1
+            orders.extend(
+                row for row in paginated_results(body, "BigData API заказов")
+                if order_cash_register_id(row) == cash_register_id
+            )
+
+    return orders, status, pages_read
+
+
+def order_cash_register_id(order):
+    value = order.get("cash_register")
+    if isinstance(value, dict):
+        value = value.get("id")
+    return number(value) if value is not None else None
 
 
 def build_kso_payload(orders, park_names, period, checked_at):
@@ -1150,6 +1324,159 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
     }
 
 
+def build_mobile_kassa_payload(
+    orders,
+    period,
+    parks,
+    cash_register,
+    cash_register_id,
+    checked_at,
+    component_errors,
+):
+    metrics = defaultdict(lambda: {"successful": 0, "failed": 0, "amount": 0.0})
+    for order in orders:
+        stamp = parse_timestamp(order.get("c_created") or order.get("time_create"))
+        if not stamp:
+            continue
+        day = timezone.localtime(stamp).date()
+        if day not in period:
+            continue
+        status_value = str(order.get("status"))
+        if status_value == "2":
+            metrics[day]["successful"] += 1
+            metrics[day]["amount"] += decimal_number(order.get("fact_sum")) or 0
+        elif status_value == "1":
+            metrics[day]["failed"] += 1
+
+    today = metrics[period[-1]]
+    successful_week = sum(metrics[day]["successful"] for day in period)
+    failed_week = sum(metrics[day]["failed"] for day in period)
+    amount_week = sum(metrics[day]["amount"] for day in period)
+    total_today = today["successful"] + today["failed"]
+    average_today = today["amount"] / today["successful"] if today["successful"] else 0
+    error_count = today["failed"] + len(component_errors)
+    payment_online = "payment_api" not in component_errors
+    bigdata_online = "bigdata" not in component_errors
+
+    park_id = number(cash_register.get("park")) if isinstance(cash_register, dict) else 0
+    park_name = next(
+        (
+            str(park.get("name"))
+            for park in parks
+            if number(park.get("id")) == park_id and park.get("name")
+        ),
+        None,
+    )
+
+    if component_errors:
+        status = Status.WARNING
+        names = {
+            "payment_api": "Payment API",
+            "bigdata": "BigData",
+        }
+        error_text = "; ".join(
+            f"{names[key]}: {component_errors[key]}"
+            for key in component_errors
+        )
+        issues = [{"tone": "warn", "text": error_text}]
+    elif today["failed"]:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"{today['failed']} оплат без фискального чека сегодня"}]
+    elif successful_week == 0:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": f"За 7 дней чеков кассы {cash_register_id} нет"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "Payment API и фискализация работают"}]
+
+    fiscal_state = (
+        "down" if not bigdata_online
+        else "warning" if today["failed"]
+        else "ok" if total_today
+        else "no_data"
+    )
+    return {
+        "service_id": "mobile_kassa",
+        "endpoint": "mobile-app-kassa",
+        "name": "Мобильная касса",
+        "status": status,
+        "type": "app",
+        "today": today["successful"],
+        "unit": "чеков",
+        "week": successful_week,
+        "metaLabel": "за 7 дней",
+        "errors": error_count,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {
+                "label": "сумма сегодня",
+                "value": format_money(today["amount"]) if bigdata_online else "—",
+                "tone": "ok" if today["amount"] else "",
+            },
+            {
+                "label": "средний чек",
+                "value": format_money(average_today) if bigdata_online else "—",
+            },
+            {
+                "label": "фискализация",
+                "value": f"{today['successful']}/{total_today}" if bigdata_online else "—",
+                "tone": "warn" if today["failed"] else "ok" if total_today else "",
+            },
+        ],
+        "checks": [
+            {
+                "label": "Payment API",
+                "value": "online" if payment_online else "offline",
+                "state": "ok" if payment_online else "down",
+            },
+            {
+                "label": "BigData",
+                "value": "online" if bigdata_online else "offline",
+                "state": "ok" if bigdata_online else "down",
+            },
+            {
+                "label": "Фискализация",
+                "value": f"{today['successful']}/{total_today}" if bigdata_online else "offline",
+                "state": fiscal_state,
+            },
+        ],
+        "issues": issues,
+        "summary": {
+            "cash_register_id": cash_register_id,
+            "park": {"id": park_id or None, "name": park_name},
+            "payment_api": {
+                "online": payment_online,
+                "parks_count": len(parks),
+            },
+            "component_errors": {
+                key: {
+                    "code": error.code,
+                    "message": str(error),
+                    "http_status": error.http_status,
+                }
+                for key, error in component_errors.items()
+            },
+            "fiscalization": {
+                "successful_today": today["successful"],
+                "failed_today": today["failed"],
+                "successful_week": successful_week,
+                "failed_week": failed_week,
+                "amount_today": round(today["amount"], 2),
+                "amount_week": round(amount_week, 2),
+            },
+            "daily": [
+                {
+                    "date": day.isoformat(),
+                    "successful": metrics[day]["successful"],
+                    "failed": metrics[day]["failed"],
+                    "amount": round(metrics[day]["amount"], 2),
+                }
+                for day in period
+            ],
+        },
+    }
+
+
 def build_smsc_payload(
     kz_balance,
     kz_currency,
@@ -1477,6 +1804,17 @@ def error_payload(service, error: ExternalPollError, checked_at) -> dict:
             {"label": "Mobile API", "value": "offline", "state": "down"},
             {"label": "Фискализация", "value": "offline", "state": "down"},
         ]
+    elif service.service_id == "mobile_kassa":
+        common["stats"] = [
+            {"label": "сумма сегодня", "value": "—"},
+            {"label": "средний чек", "value": "—"},
+            {"label": "фискализация", "value": "—"},
+        ]
+        common["checks"] = [
+            {"label": "Payment API", "value": "offline", "state": "down"},
+            {"label": "BigData", "value": "offline", "state": "down"},
+            {"label": "Фискализация", "value": "offline", "state": "down"},
+        ]
     elif service.service_id == "smsc":
         common["stats"] = [
             {"label": "баланс KZ", "value": "—"},
@@ -1697,6 +2035,25 @@ def required_env(name: str) -> str:
     return value
 
 
+def positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ExternalPollError(
+            f"{name} должен быть целым числом",
+            code="MOBILE_KASSA_CONFIG_INVALID",
+        ) from exc
+    if value <= 0:
+        raise ExternalPollError(
+            f"{name} должен быть больше нуля",
+            code="MOBILE_KASSA_CONFIG_INVALID",
+        )
+    return value
+
+
 def json_env_map(name: str) -> dict[str, str]:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -1728,6 +2085,30 @@ def bigdata_order_url(value: str) -> str:
     return api_endpoint_url(value, "/api/v1/order/")
 
 
+def bigdata_read_order_url(value: str) -> str:
+    parsed = validated_url(value)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/api/v1/order/read"):
+        target_path = f"{path}/"
+    elif path.endswith("/api/v1/order"):
+        target_path = f"{path}/read/"
+    else:
+        target_path = "/api/v1/order/read/"
+    return urlunparse((parsed.scheme, parsed.netloc, target_path, "", "", ""))
+
+
+def bigdata_cash_register_url(value: str, cash_register_id: int) -> str:
+    parsed = validated_url(value)
+    return urlunparse((
+        parsed.scheme,
+        parsed.netloc,
+        f"/api/v1/cash_register/{cash_register_id}/",
+        "",
+        "",
+        "",
+    ))
+
+
 def mobile_analytics_url(value: str) -> str:
     return api_endpoint_url(value, "/api/achievements/analytics/")
 
@@ -1737,12 +2118,7 @@ def smsc_uz_send_url(value: str) -> str:
 
 
 def api_endpoint_url(value: str, endpoint_path: str) -> str:
-    parsed = urlparse(value.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ExternalPollError(
-            "Некорректный URL интеграции",
-            code="EXTERNAL_URL_INVALID",
-        )
+    parsed = validated_url(value)
     current_path = parsed.path.rstrip("/")
     endpoint = endpoint_path.rstrip("/")
     if current_path.endswith(endpoint):
@@ -1756,6 +2132,30 @@ def api_endpoint_url(value: str, endpoint_path: str) -> str:
     else:
         path = endpoint_path
     return urlunparse((parsed.scheme, parsed.netloc, path, "", "", ""))
+
+
+def validated_url(value: str):
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ExternalPollError(
+            "Некорректный URL интеграции",
+            code="EXTERNAL_URL_INVALID",
+        )
+    return parsed
+
+
+def mobile_kassa_parks(response) -> list[dict]:
+    rows = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(rows, list):
+        raise ExternalPollError(
+            "Payment API не вернул список парков",
+            code="MOBILE_KASSA_PAYMENT_INVALID",
+        )
+    return [
+        {"id": number(row.get("id")), "name": str(row.get("name") or "")}
+        for row in rows
+        if isinstance(row, dict) and row.get("id") is not None
+    ]
 
 
 def paginated_results(response, source_name):
