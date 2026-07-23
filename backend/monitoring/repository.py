@@ -215,7 +215,7 @@ def incident_events() -> list[dict]:
             "svc": service_name,
             "txt": incident.message,
         })
-    return events or mock_data.EVENTS
+    return events
 
 
 def totals_from_snapshot(service: MonitoredService, snapshot: ServiceSnapshot) -> dict:

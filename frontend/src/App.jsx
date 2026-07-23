@@ -10,6 +10,8 @@ const LABEL = {
 
 const STATUS_ORDER = { down: 0, warning: 1, no_data: 2, working: 3 };
 const APP_SLOTS = 4;
+const APP_PROBLEM_SLOTS = 2;
+const APP_HEALTHY_SLOTS = 2;
 const PARK_SLOTS = 4;
 
 const MONTHS = [
@@ -123,44 +125,48 @@ function smartParkRows(service, page) {
 }
 
 function visibleApps(apps, page) {
-  const pinned = apps.filter((service) => service.status !== "working");
+  const pinned = apps
+    .filter((service) => service.status !== "working")
+    .sort((left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.name.localeCompare(right.name, "ru"));
   const healthy = apps.filter((service) => service.status === "working");
 
-  if (pinned.length >= APP_SLOTS) {
-    return {
-      shown: rotate(pinned, page, APP_SLOTS),
-      pinnedCount: pinned.length,
-      healthyCount: healthy.length,
-      healthyWindow: "",
-    };
+  let problemSlots = pinned.length ? Math.min(APP_PROBLEM_SLOTS, pinned.length) : 0;
+  let healthySlots = healthy.length ? Math.min(APP_HEALTHY_SLOTS, healthy.length) : 0;
+  let remaining = APP_SLOTS - problemSlots - healthySlots;
+
+  while (remaining > 0) {
+    const problemRoom = Math.max(0, pinned.length - problemSlots);
+    const healthyRoom = Math.max(0, healthy.length - healthySlots);
+    if (!problemRoom && !healthyRoom) break;
+    if (healthyRoom >= problemRoom && healthyRoom > 0) {
+      healthySlots += 1;
+    } else {
+      problemSlots += 1;
+    }
+    remaining -= 1;
   }
 
-  const need = APP_SLOTS - pinned.length;
-  const shownHealthy = rotate(healthy, page, Math.min(need, healthy.length));
-  const start = healthy.length > need ? (page * need) % healthy.length : 0;
-  const healthyWindow = describeWindow(start, Math.min(need, healthy.length), healthy.length);
+  const fixedProblems = pinned.slice(0, Math.min(problemSlots, APP_PROBLEM_SLOTS));
+  const extraProblems = rotate(
+    pinned.slice(APP_PROBLEM_SLOTS),
+    page,
+    Math.max(0, problemSlots - fixedProblems.length),
+  );
 
   return {
-    shown: pinned.concat(shownHealthy),
+    shown: fixedProblems.concat(extraProblems, rotate(healthy, page, healthySlots)),
     pinnedCount: pinned.length,
     healthyCount: healthy.length,
-    healthyWindow,
+    problemSlots,
+    healthySlots,
   };
-}
-
-function describeWindow(start, size, total) {
-  if (!total || !size) return "0 из 0";
-  if (total <= size) return `1-${total} из ${total}`;
-  const end = start + size;
-  if (end <= total) return `${start + 1}-${end} из ${total}`;
-  return `${start + 1}-${total}, 1-${end % total} из ${total}`;
 }
 
 function shortName(name) {
   return name
     .replace("Мобильное приложение HR", "Прил. HR")
     .replace("Мобильное приложение Касса", "Прил. Касса")
-    .replace("Мобильное приложение", "Прил. Заказы")
+    .replace("Мобильное приложение", "Прил. Avatariya")
     .replace("Рестораны QR", "QR")
     .replace("Контроль СКУД", "СКУД")
     .replace("NPS рассылки", "NPS")
@@ -251,9 +257,9 @@ function App() {
           <div className="caption">
             <div className="ct">Сервисы и интеграции</div>
             <div className="cn">
-              <span className="pin">{appSelection.pinnedCount} закреплено</span>
+              <span className="pin">{Math.min(appSelection.problemSlots, APP_PROBLEM_SLOTS)} проблемных закреплено</span>
               {" · "}
-              обзор здоровых {appSelection.healthyWindow}
+              {appSelection.healthySlots} здоровых в кадре
               {" · "}
               смена каждые 18с
             </div>
@@ -421,6 +427,10 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
 }
 
 function AppCard({ service, delay }) {
+  if (service.service_id === "internet_lines" && service.locations?.length) {
+    return <InternetLinesCard service={service} delay={delay} />;
+  }
+
   const errors = serviceErrors(service);
   const badCheck = service.checks?.find((check) => check.state !== "ok");
   const reason = service.status !== "working" && badCheck
@@ -465,6 +475,79 @@ function AppCard({ service, delay }) {
       </div>
     </article>
   );
+}
+
+function InternetLinesCard({ service, delay }) {
+  const summary = service.summary || {};
+  const onlinePercent = Number(summary.online_percent || 0);
+  const availability = summary.availability_24h;
+
+  return (
+    <article className={`card app internet-card ${service.status}`} style={{ animationDelay: `${delay}ms` }}>
+      <div className="card-head">
+        <div className="head-left">
+          <span className="svc-name" title={service.name}>{service.name}</span>
+          <span className={`tag ${service.status === "working" ? "review" : "attn"}`}>
+            {summary.total_locations || service.locations.length} локации
+          </span>
+        </div>
+        <div className="badge"><span className="bd" />{LABEL[service.status]}</div>
+      </div>
+
+      <div className="internet-overview">
+        <div className="internet-percent">
+          <span className="value tnum">{formatCurrentPercent(onlinePercent)}</span>
+          <span className="label">линий доступно сейчас</span>
+        </div>
+        <div className="internet-kpis">
+          <div><b className="tnum">{summary.online_lines}/{summary.total_lines}</b><span>online</span></div>
+          <div><b className="tnum">{formatAvailability(availability)}</b><span>за 24 часа</span></div>
+        </div>
+      </div>
+
+      <div className="internet-locations">
+        {service.locations.map((location) => (
+          <div key={location.code} className={`internet-location ${location.status}`}>
+            <div className="internet-location-head">
+              <span className="location-title"><span className="location-dot" />{location.name}</span>
+              <span className="location-count tnum">{location.online_lines}/{location.total_lines}</span>
+            </div>
+            <div className="internet-lines-list">
+              {location.lines.map((line) => (
+                <div key={line.code} className={`internet-line ${line.status}`} title={`${line.provider} · ${line.host}`}>
+                  <div className="line-main">
+                    <span className="line-provider">{line.provider}</span>
+                    <span className="line-availability tnum">{formatAvailability(line.availability_24h)}</span>
+                  </div>
+                  <div className="line-meta">
+                    <span className="line-host tnum">{line.host}</span>
+                    <span className="line-latency tnum">{formatLatency(line.latency_ms)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="foot">
+        <span>Локации: <b>{summary.online_locations}/{summary.total_locations}</b></span>
+        <span className="fresh-small">обновлено <span className="tnum">{service.updated}</span></span>
+      </div>
+    </article>
+  );
+}
+
+function formatCurrentPercent(value) {
+  return `${Number(value).toFixed(value % 1 ? 1 : 0)}%`;
+}
+
+function formatAvailability(value) {
+  return value === null || value === undefined ? "—" : `${Number(value).toFixed(2)}%`;
+}
+
+function formatLatency(value) {
+  return value === null || value === undefined ? "нет ping" : `${Number(value).toFixed(1)} мс`;
 }
 
 function Reason({ status, text }) {

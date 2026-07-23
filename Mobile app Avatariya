@@ -1,0 +1,401 @@
+# API Аналитики Системы Достижений
+
+## Общая информация
+
+**Base URL:** `https://app.avatariya.com`
+
+**Endpoint:** `/api/achievements/analytics/`
+
+**Метод:** `GET`
+
+**Авторизация:** Token Authentication
+
+```
+Authorization: Token <MOBILKA_API_TOKEN>
+```
+## Параметры запроса
+
+### Основные параметры
+
+| Параметр | Тип | Обязательный | Описание | Значения по умолчанию |
+| --- | --- | --- | --- | --- |
+| `entity` | string | Нет | Тип данных для выгрузки | `all` |
+| `limit` | integer | Нет | Количество записей на страницу | `1000` |
+| `offset` | integer | Нет | Смещение для пагинации | `0` |
+
+### Доступные типы entity
+
+- `all` - все данные одновременно
+- `categories` - категории достижений
+- `achievements` - достижения
+- `seasons` - сезоны достижений
+- `user_achievements` - прогресс пользователей по достижениям
+- `rewards` - награды
+- `claimed_rewards` - полученные/забранные награды
+- `parks` - справочник парков
+
+### Фильтры
+
+| Параметр | Тип | Применяется к entity | Описание |
+| --- | --- | --- | --- |
+| `created_after` | date (YYYY-MM-DD) | categories, achievements, seasons, user_achievements, rewards, claimed_rewards | Фильтр по дате создания "от" |
+| `created_before` | date (YYYY-MM-DD) | categories, achievements, seasons, user_achievements, rewards, claimed_rewards | Фильтр по дате создания "до" |
+| `park_id` | integer | user_achievements, claimed_rewards | Фильтр по ID парка (avataria_id) |
+| `is_active` | boolean | categories, achievements, seasons | Фильтр по активности (true/false) |
+| `is_claimed` | boolean | claimed_rewards | Фильтр: награда получена (true) или нет (false) |
+| `status` | string | user_achievements | Статус достижения: locked, in_progress, completed |
+
+---
+
+## Примеры запросов
+
+### Получить все данные
+
+```
+GET <https://app.avatariya.com/api/achievements/analytics/?entity=all>
+
+```
+
+### Получить только категории
+
+```
+GET <https://app.avatariya.com/api/achievements/analytics/?entity=categories&limit=50&offset=0>
+
+```
+
+### Получить активные достижения
+
+```
+GET <https://app.avatariya.com/api/achievements/analytics/?entity=achievements&is_active=true>
+
+```
+
+### Получить полученные награды за январь 2026
+
+```
+GET <https://app.avatariya.com/api/achievements/analytics/?entity=claimed_rewards&is_claimed=true&created_after=2026-01-01&created_before=2026-01-31>
+
+```
+
+### Получить прогресс пользователей по конкретному парку
+
+```
+GET <https://app.avatariya.com/api/achievements/analytics/?entity=user_achievements&park_id=123&status=completed>
+
+```
+
+---
+
+## Структура ответа
+
+### Общий формат
+
+```json
+{
+  "entity": "string",
+  "count": 100,
+  "limit": 1000,
+  "offset": 0,
+  "data": []
+}
+
+```
+
+Для `entity=all` структура:
+
+```json
+{
+  "entity": "all",
+  "data": {
+    "categories": [],
+    "achievements": [],
+    "seasons": [],
+    "user_achievements": [],
+    "rewards": [],
+    "claimed_rewards": [],
+    "parks": []
+  }
+}
+
+```
+
+---
+
+## Описание полей по entity
+
+### 1. Categories (Категории достижений)
+
+```json
+{
+  "id": 1,
+  "name": "Название категории",
+  "description": "Описание категории",
+  "is_active": true,
+  "order": 1,
+  "ended": "2026-12-31T23:59:59Z",
+  "created_at": "2024-01-01T00:00:00Z",
+  "updated_at": "2024-01-01T00:00:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID категории |
+| `name` | string | Название категории |
+| `description` | string | Описание категории |
+| `is_active` | boolean | Активна ли категория (true/false) |
+| `order` | integer | Порядок отображения |
+| `ended` | datetime | Дата окончания категории (null если бессрочная) |
+| `created_at` | datetime | Дата создания записи |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 2. Achievements (Достижения)
+
+```json
+{
+  "id": 1,
+  "name": "Название достижения",
+  "description": "Описание достижения",
+  "achievement_type": "kso_purchase",
+  "target_count": 5,
+  "category_id": 1,
+  "category_name": "Название категории",
+  "reward_id": 10,
+  "is_active": true,
+  "is_secret": false,
+  "order": 1,
+  "created_at": "2024-01-01T00:00:00Z",
+  "updated_at": "2024-01-01T00:00:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID достижения |
+| `name` | string | Название достижения |
+| `description` | string | Описание достижения |
+| `achievement_type` | string | Тип достижения (kso_purchase, park_visit, ticket_purchase и т.д.) |
+| `target_count` | integer | Целевое количество для выполнения |
+| `category_id` | integer | ID категории |
+| `category_name` | string | Название категории |
+| `reward_id` | integer | ID награды |
+| `is_active` | boolean | Активно ли достижение |
+| `is_secret` | boolean | Секретное ли достижение |
+| `order` | integer | Порядок отображения |
+| `created_at` | datetime | Дата создания |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 3. Seasons (Сезоны)
+
+```json
+{
+  "id": 1,
+  "name": "Зима 2026",
+  "start_date": "2026-01-01T00:00:00Z",
+  "end_date": "2026-03-31T23:59:59Z",
+  "is_active": true,
+  "created_at": "2025-12-01T00:00:00Z",
+  "updated_at": "2025-12-01T00:00:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID сезона |
+| `name` | string | Название сезона |
+| `start_date` | datetime | Дата начала сезона |
+| `end_date` | datetime | Дата окончания сезона |
+| `is_active` | boolean | Активен ли сезон |
+| `created_at` | datetime | Дата создания записи |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 4. User Achievements (Прогресс пользователей)
+
+```json
+{
+  "id": 1,
+  "user_id": 123,
+  "user_phone": "+77001234567",
+  "guest_id": 456789,
+  "achievement_id": 1,
+  "achievement_name": "Покупатель КСО",
+  "season_id": 1,
+  "season_name": "Зима 2026",
+  "current_count": 3,
+  "status": "in_progress",
+  "completed_at": null,
+  "last_step_completed": 1,
+  "park_id": 10,
+  "park_name": "Avatariya Mega Silk Way",
+  "achievement_trigger_id": 100,
+  "trigger_entity_type": "product",
+  "trigger_entity_id": 200,
+  "created_at": "2026-01-15T10:00:00Z",
+  "updated_at": "2026-01-20T15:30:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID записи прогресса |
+| `user_id` | integer | ID пользователя в системе |
+| `user_phone` | string | Номер телефона пользователя |
+| `guest_id` | integer | ID гостя в Avataria (avataria_id) |
+| `achievement_id` | integer | ID достижения |
+| `achievement_name` | string | Название достижения |
+| `season_id` | integer | ID сезона (null если не привязано к сезону) |
+| `season_name` | string | Название сезона |
+| `current_count` | integer | Текущий прогресс (счетчик) |
+| `status` | string | Статус: locked (заблокировано), in_progress (в процессе), completed (выполнено) |
+| `completed_at` | datetime | Дата и время выполнения (null если не выполнено) |
+| `last_step_completed` | integer | Номер последнего выполненного шага |
+| `park_id` | integer | ID парка где выполнялось достижение |
+| `park_name` | string | Название парка |
+| `achievement_trigger_id` | integer | ID триггера достижения |
+| `trigger_entity_type` | string | Тип сущности триггера (product, ticket, event и т.д.) |
+| `trigger_entity_id` | integer | ID сущности триггера |
+| `created_at` | datetime | Дата создания записи |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 5. Rewards (Награды)
+
+```json
+{
+  "id": 10,
+  "reward_type": "aviks",
+  "reward_amount": 500,
+  "reward_name": "500 авиков",
+  "description": "Бонусные авики за достижение",
+  "marketing_sale_id": 123,
+  "iiko_coupon_series_id": null,
+  "iiko_organization_id": null,
+  "base_id": "reward_123",
+  "created_at": "2024-01-01T00:00:00Z",
+  "updated_at": "2024-01-01T00:00:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID награды |
+| `reward_type` | string | Тип награды: aviks (купон авиков), aviks_accrual (начисление авиков), crystals (кристаллы), discount_coupon (купон на скидку), restaurant_promo (промокод ресторана) |
+| `reward_amount` | decimal | Количество или процент награды |
+| `reward_name` | string | Название награды |
+| `description` | string | Описание награды |
+| `marketing_sale_id` | integer | ID маркетинговой акции в BigData (для купонов) |
+| `iiko_coupon_series_id` | string | ID серии купонов в iiko (для промокодов ресторана) |
+| `iiko_organization_id` | string | ID организации в iiko (для промокодов ресторана) |
+| `base_id` | string | Базовый ID для связи |
+| `created_at` | datetime | Дата создания |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 6. Claimed Rewards (Полученные награды)
+
+```json
+{
+  "id": 1,
+  "user_achievement_id": 100,
+  "user_id": 123,
+  "user_phone": "+77001234567",
+  "guest_id": 456789,
+  "achievement_id": 1,
+  "achievement_name": "Покупатель КСО",
+  "reward_id": 10,
+  "reward_name": "500 авиков",
+  "reward_type": "aviks",
+  "step_number": 1,
+  "is_claimed": true,
+  "claimed_at": "2026-01-20T15:30:00Z",
+  "coupon_code": "ABC123XYZ",
+  "bigdata_prize_id": 9876,
+  "park_id": 10,
+  "park_name": "Avatariya Mega Silk Way",
+  "created_at": "2026-01-15T10:00:00Z",
+  "updated_at": "2026-01-20T15:30:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | integer | Уникальный ID записи полученной награды |
+| `user_achievement_id` | integer | ID записи прогресса пользователя |
+| `user_id` | integer | ID пользователя |
+| `user_phone` | string | Номер телефона пользователя |
+| `guest_id` | integer | ID гостя в Avataria (avataria_id) |
+| `achievement_id` | integer | ID достижения |
+| `achievement_name` | string | Название достижения |
+| `reward_id` | integer | ID награды |
+| `reward_name` | string | Название награды |
+| `reward_type` | string | Тип награды |
+| `step_number` | integer | Номер шага достижения |
+| `is_claimed` | boolean | Забрал ли пользователь награду (true/false) |
+| `claimed_at` | datetime | Дата и время когда пользователь забрал награду (null если не забрал) |
+| `coupon_code` | string | Код купона/промокода (если применимо) |
+| `bigdata_prize_id` | integer | ID записи в BigData системе |
+| `park_id` | integer | ID парка |
+| `park_name` | string | Название парка |
+| `created_at` | datetime | Дата создания записи (достижение выполнено) |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+### 7. Parks (Справочник парков)
+
+```json
+{
+  "avataria_id": 10,
+  "name": "Avatariya Mega Silk Way",
+  "city": "Астана",
+  "address": "пр. Кабанбай батыра 62",
+  "is_active": true,
+  "created_at": "2020-01-01T00:00:00Z",
+  "updated_at": "2020-01-01T00:00:00Z"
+}
+
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `avataria_id` | integer | Уникальный ID парка в системе Avataria |
+| `name` | string | Название парка |
+| `city` | string | Город |
+| `address` | string | Адрес парка |
+| `is_active` | boolean | Активен ли парк |
+| `created_at` | datetime | Дата создания записи |
+| `updated_at` | datetime | Дата последнего обновления |
+
+---
+
+## Коды ответов
+
+| Код | Описание |
+| --- | --- |
+| 200 | Успешный запрос |
+| 401 | Требуется авторизация (невалидный или отсутствующий токен) |
+| 500 | Внутренняя ошибка сервера |
+
+---
+
+## Примечания
+
+1. **Пагинация**: Используйте `limit` и `offset` для постраничной загрузки больших объемов данных
+2. **Фильтрация**: Комбинируйте несколько фильтров для точной выборки
+3. **Даты**: Все даты в формате ISO 8601 с UTC timezone
+4. **guest_id**: Это `avataria_id` пользователя - уникальный идентификатор гостя в системе Avataria
+5. **bigdata_prize_id**: Связь с записью в BigData системе для синхронизации наград

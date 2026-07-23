@@ -4,6 +4,8 @@ from django.utils import timezone
 from .models import (
     ComponentCheck,
     IncidentStatus,
+    InternetLine,
+    InternetLineProbe,
     MonitoredService,
     Park,
     ParkMetric,
@@ -49,6 +51,80 @@ class ParkAdmin(admin.ModelAdmin):
     list_filter = ("is_active", "city")
     search_fields = ("name", "code", "city")
     ordering = ("sort_order", "name")
+
+
+@admin.register(InternetLine)
+class InternetLineAdmin(admin.ModelAdmin):
+    list_display = (
+        "location_name",
+        "provider",
+        "host",
+        "last_state",
+        "last_latency_ms",
+        "last_packet_loss_percent",
+        "last_checked_at",
+        "is_active",
+    )
+    list_filter = ("last_state", "is_active", "location_name")
+    search_fields = ("location_name", "provider", "host", "code")
+    list_editable = ("is_active",)
+    ordering = ("sort_order", "location_name", "provider")
+    readonly_fields = (
+        "last_state",
+        "last_checked_at",
+        "last_success_at",
+        "last_latency_ms",
+        "last_packet_loss_percent",
+        "consecutive_failures",
+        "last_error",
+        "created_at",
+        "updated_at",
+    )
+    fieldsets = (
+        ("Канал", {
+            "fields": (
+                "code",
+                "location_code",
+                "location_name",
+                "provider",
+                "host",
+                "is_active",
+                "sort_order",
+            )
+        }),
+        ("Проверка", {
+            "fields": ("ping_count", "timeout_seconds", "warning_latency_ms")
+        }),
+        ("Последний результат", {
+            "fields": (
+                "last_state",
+                "last_checked_at",
+                "last_success_at",
+                "last_latency_ms",
+                "last_packet_loss_percent",
+                "consecutive_failures",
+                "last_error",
+            )
+        }),
+        ("Служебное", {
+            "fields": ("created_at", "updated_at")
+        }),
+    )
+
+
+@admin.register(InternetLineProbe)
+class InternetLineProbeAdmin(admin.ModelAdmin):
+    list_display = ("line", "checked_at", "is_online", "latency_ms", "packet_loss_percent")
+    list_filter = ("is_online", "line__location_name", "line__provider")
+    search_fields = ("line__location_name", "line__provider", "line__host", "error_message")
+    date_hierarchy = "checked_at"
+    readonly_fields = ("line", "checked_at", "is_online", "latency_ms", "packet_loss_percent", "error_message")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(MonitoredService)

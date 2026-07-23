@@ -1,0 +1,1851 @@
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from time import monotonic
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse, urlunparse
+from urllib.request import Request, urlopen
+
+from django.db import transaction
+from django.utils import timezone
+
+from .mock_data import PARKS
+from .models import (
+    CheckState,
+    ComponentCheck,
+    IncidentStatus,
+    MonitoredService,
+    Park,
+    ParkMetric,
+    PollStatus,
+    ServiceIncident,
+    ServicePollLog,
+    ServiceSnapshot,
+    ServiceType,
+    Severity,
+    Status,
+)
+
+
+REMOVED_SERVICE_IDS = ("green_api", "sip_telephony")
+AMPLITUDE_DEFAULT_URL = "https://amplitude.com/api/2"
+KSO_DEFAULT_URL = "https://api.avatariya.com/api/v1/order/"
+NPS_DEFAULT_URL = "https://api.avatariya.com/api/v1/nps_mailings/statistics/"
+BIGDATA_DEFAULT_URL = "https://api.avatariya.com"
+MOBILE_ANALYTICS_DEFAULT_URL = "https://app.avatariya.com/api/achievements/analytics/"
+SMSC_KZ_BALANCE_URL = "https://smsc.kz/sys/balance.php"
+SMSC_UZ_DEFAULT_URL = "https://send.smsxabar.uz/broker-api"
+BITRIX_REVIEWS_SOURCE_URL = "https://avatariya.bitrix24.kz/"
+
+BITRIX_ORGANIZATION_PARKS = {
+    "70000001067380312": "Almaty Rock World",
+    "70000001074422152": "Almaty Ice World",
+    "70000001098311649": "Almaty Water World",
+    "70000001109158490": "Almaty Magic Forest",
+    "70000001066411803": "Astana Water World",
+    "70000001096924491": "Karaganda Rock World",
+    "70000001052675940": "Taraz Ice World",
+    "70000001045808670": "Shymkent Ice World",
+    "46605966532": "Almaty Magic Forest",
+    "56242282148": "Taraz Ice World",
+}
+BITRIX_YANDEX_ORGANIZATIONS = {"46605966532", "56242282148"}
+
+
+class ExternalPollError(Exception):
+    def __init__(self, message: str, *, code: str, http_status: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
+
+
+def disable_removed_services() -> None:
+    services = MonitoredService.objects.filter(service_id__in=REMOVED_SERVICE_IDS)
+    services.update(is_active=False)
+    ServiceIncident.objects.filter(service__in=services).exclude(
+        status__in=[IncidentStatus.RESOLVED, IncidentStatus.IGNORED]
+    ).update(status=IncidentStatus.RESOLVED, resolved_at=timezone.now())
+
+
+def poll_all_external_services() -> list[dict]:
+    disable_removed_services()
+    return [
+        poll_restaurant_qr(),
+        poll_kso_park(),
+        poll_nps(),
+        poll_gis_reviews(),
+        poll_bigdata(),
+        poll_mobile_app(),
+        poll_smsc(),
+    ]
+
+
+def poll_restaurant_qr() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "restaurant_qr",
+        name="Рестораны QR",
+        endpoint="restaurant-qr",
+        service_type=ServiceType.PARK_TABLE,
+        unit="заходов",
+        source_url=dashboard_base_url(),
+        config={
+            "mode": "amplitude_dashboard",
+            "api_key_env": "AMPLITUDE_API_KEY",
+            "secret_key_env": "AMPLITUDE_SECRET_KEY",
+            "url_env": "AMPLITUDE_DASHBOARD_URL",
+            "event_name": "qr_code_scanned",
+            "group_property": "table_uuid",
+            "park_map_env": "AMPLITUDE_PARK_MAP",
+            "park_map": {},
+            "period_days": 7,
+        },
+    )
+    started_clock = monotonic()
+    try:
+        api_key = required_env("AMPLITUDE_API_KEY")
+        secret_key = required_env("AMPLITUDE_SECRET_KEY")
+        period = date_period(started_at, int(service.config.get("period_days", 7)))
+        event_name = service.config.get("event_name", "qr_code_scanned")
+        group_property = service.config.get("group_property", "table_uuid")
+        event = {
+            "event_type": event_name,
+            "group_by": [{"type": "event", "value": group_property}],
+        }
+        request_params = {
+            "e": json.dumps(event, separators=(",", ":")),
+            "m": "totals",
+            "start": period[0].strftime("%Y%m%d"),
+            "end": period[-1].strftime("%Y%m%d"),
+            "i": 1,
+        }
+        response, http_status = request_json(
+            f"{dashboard_base_url().rstrip('/')}/events/segmentation",
+            params=request_params,
+            basic_auth=(api_key, secret_key),
+            timeout=service.timeout_seconds,
+        )
+        city_response, _ = request_json(
+            f"{dashboard_base_url().rstrip('/')}/events/segmentation",
+            params=amplitude_segmentation_params(
+                event_name,
+                period,
+                [
+                    {"type": "user", "value": service.config.get("city_property", "city")},
+                    {"type": "event", "value": group_property},
+                ],
+            ),
+            basic_auth=(api_key, secret_key),
+            timeout=service.timeout_seconds,
+        )
+        section_response, _ = request_json(
+            f"{dashboard_base_url().rstrip('/')}/events/segmentation",
+            params=amplitude_segmentation_params(
+                event_name,
+                period,
+                [
+                    {"type": "event", "value": service.config.get("section_property", "section_name")},
+                    {"type": "event", "value": group_property},
+                ],
+            ),
+            basic_auth=(api_key, secret_key),
+            timeout=service.timeout_seconds,
+        )
+        inferred_map = infer_restaurant_park_map(city_response, section_response)
+        manual_map = service.config.get("park_map") or json_env_map(
+            service.config.get("park_map_env", "AMPLITUDE_PARK_MAP")
+        )
+        park_map = {**inferred_map, **manual_map}
+        payload = build_restaurant_payload(
+            response,
+            period,
+            group_property,
+            park_map,
+            started_at,
+            mapping_summary={
+                "automatic": len(inferred_map),
+                "manual": len(manual_map),
+            },
+        )
+        error = None
+    except ExternalPollError as exc:
+        http_status = exc.http_status
+        request_params = {"period_days": service.config.get("period_days", 7)}
+        payload = error_payload(service, exc, started_at)
+        error = exc
+
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_kso_park() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "kso_park",
+        name="КСО Парк",
+        endpoint="kso-park",
+        service_type=ServiceType.PARK_TABLE,
+        unit="пробитых чеков",
+        source_url=os.environ.get("KSO_API_URL", KSO_DEFAULT_URL).strip() or KSO_DEFAULT_URL,
+        config={
+            "mode": "kso_api",
+            "token_env": "KSO_API_TOKEN",
+            "period_days": 7,
+            "source": "kso",
+            "max_pages": 40,
+        },
+    )
+    started_clock = monotonic()
+    try:
+        token = required_env(service.config.get("token_env", "KSO_API_TOKEN"))
+        period = date_period(started_at, int(service.config.get("period_days", 7)))
+        orders, park_names, http_status, pages_read = fetch_recent_kso_orders(service, token, period[0])
+        payload = build_kso_payload(orders, park_names, period, started_at)
+        request_params = {"source": service.config.get("source", "kso"), "pages_read": pages_read}
+        error = None
+    except ExternalPollError as exc:
+        http_status = exc.http_status
+        request_params = {"source": service.config.get("source", "kso")}
+        payload = error_payload(service, exc, started_at)
+        error = exc
+
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_nps() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "nps",
+        name="NPS рассылки",
+        endpoint="nps",
+        service_type=ServiceType.APP,
+        unit="отправлено",
+        source_url=os.environ.get("NPS_API_URL", NPS_DEFAULT_URL).strip() or NPS_DEFAULT_URL,
+        config={
+            "mode": "nps_statistics",
+            "token_env": "NPS_API_TOKEN",
+            "period_days": 7,
+            "mailing_source": "whatsapp",
+        },
+    )
+    started_clock = monotonic()
+    try:
+        token = required_env(service.config.get("token_env", "NPS_API_TOKEN"))
+        period = date_period(started_at, int(service.config.get("period_days", 7)))
+        # BigData treats date_to as an exclusive boundary. Equal dates always
+        # produce an empty result, so include the next calendar day.
+        period_end = period[-1] + timedelta(days=1)
+        today_params = nps_params(service, period[-1], period_end)
+        week_params = nps_params(service, period[0], period_end)
+        today_data, http_status = request_json(
+            service.source_url, params=today_params, bearer_token=token, timeout=service.timeout_seconds
+        )
+        week_data, http_status = request_json(
+            service.source_url, params=week_params, bearer_token=token, timeout=service.timeout_seconds
+        )
+        payload = build_nps_payload(today_data, week_data, started_at)
+        request_params = {"today": today_params, "period": week_params}
+        error = None
+    except ExternalPollError as exc:
+        http_status = exc.http_status
+        request_params = {"period_days": service.config.get("period_days", 7)}
+        payload = error_payload(service, exc, started_at)
+        error = exc
+
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_gis_reviews() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "gis_reviews",
+        name="Отзывы 2ГИС",
+        endpoint="gis-reviews",
+        service_type=ServiceType.APP,
+        unit="отзывов",
+        source_url=BITRIX_REVIEWS_SOURCE_URL,
+        config={
+            "mode": "bitrix_reviews",
+            "url_env": "2GIS_API",
+            "category_id": 14,
+            "period_days": 7,
+            "max_pages": 40,
+            "negative_rating_max": 3,
+            "new_stage": "C14:NEW",
+            "rating_field": "UF_CRM_1764681576366",
+            "review_date_field": "UF_CRM_1764681627030",
+            "organization_field": "UF_CRM_1764682170302",
+        },
+    )
+    started_clock = monotonic()
+    try:
+        endpoint = required_env(service.config.get("url_env", "2GIS_API"))
+        period = date_period(started_at, int(service.config.get("period_days", 7)))
+        reviews, http_status, pages_read = fetch_bitrix_reviews(service, endpoint, period)
+        payload = build_bitrix_reviews_payload(reviews, service, period, started_at)
+        request_params = {
+            "category_id": service.config.get("category_id", 14),
+            "date_from": period[0].isoformat(),
+            "date_to": period[-1].isoformat(),
+            "pages_read": pages_read,
+        }
+        error = None
+    except ExternalPollError as exc:
+        http_status = exc.http_status
+        request_params = {"period_days": service.config.get("period_days", 7)}
+        payload = error_payload(service, exc, started_at)
+        error = exc
+
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_bigdata() -> dict:
+    started_at = timezone.now()
+    configured_url = os.environ.get("BIGDATA_API", BIGDATA_DEFAULT_URL).strip() or BIGDATA_DEFAULT_URL
+    source_url = bigdata_order_url(configured_url)
+    service = ensure_service(
+        "bigdata",
+        name="Big Data",
+        endpoint="bigdata",
+        service_type=ServiceType.APP,
+        unit="заказов сегодня",
+        source_url=source_url,
+        config={
+            "mode": "bigdata_orders",
+            "token_env": "BIGDATA_API_TOKEN",
+            "period_days": 7,
+            "freshness_warning_hours": 48,
+        },
+    )
+    if service.source_url != source_url:
+        service.source_url = source_url
+        service.save(update_fields=["source_url", "updated_at"])
+    started_clock = monotonic()
+    http_status = None
+    try:
+        token = required_env(service.config.get("token_env", "BIGDATA_API_TOKEN"))
+        period = date_period(started_at, int(service.config.get("period_days", 7)))
+        daily_counts = []
+        latest_event_at = None
+        request_latencies = []
+        for day in period:
+            request_started = monotonic()
+            response, http_status = request_json(
+                service.source_url,
+                params={"c_created_date": day.isoformat(), "ordering": "-id", "page": 1},
+                bearer_token=token,
+                timeout=service.timeout_seconds,
+            )
+            request_latencies.append(elapsed_ms(request_started))
+            rows = paginated_results(response, "BigData")
+            daily_counts.append(number(response.get("count")))
+            for row in rows[:20]:
+                stamp = parse_timestamp(row.get("c_created") or row.get("time_create"))
+                if stamp and (latest_event_at is None or stamp > latest_event_at):
+                    latest_event_at = stamp
+        payload = build_bigdata_payload(
+            period,
+            daily_counts,
+            latest_event_at,
+            round(sum(request_latencies) / len(request_latencies)) if request_latencies else 0,
+            started_at,
+            int(service.config.get("freshness_warning_hours", 48)),
+        )
+        request_params = {
+            "date_from": period[0].isoformat(),
+            "date_to": period[-1].isoformat(),
+            "days": len(period),
+        }
+        error = None
+    except ExternalPollError as exc:
+        http_status = exc.http_status
+        request_params = {"period_days": service.config.get("period_days", 7)}
+        payload = error_payload(service, exc, started_at)
+        error = exc
+
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_mobile_app() -> dict:
+    started_at = timezone.now()
+    configured_url = (
+        os.environ.get("MOBILKA_API", MOBILE_ANALYTICS_DEFAULT_URL).strip()
+        or MOBILE_ANALYTICS_DEFAULT_URL
+    )
+    service = ensure_service(
+        "mobile_app",
+        name="Мобильное приложение",
+        endpoint="mobile-app-checks",
+        service_type=ServiceType.APP,
+        unit="чеков",
+        source_url=mobile_analytics_url(configured_url),
+        config={
+            "mode": "mobile_analytics_and_orders",
+            "token_env": "MOBILKA_API_TOKEN",
+            "orders_token_env": "KSO_API_TOKEN",
+            "orders_url_env": "KSO_API_URL",
+            "period_days": 7,
+            "source": "mobile_app",
+            "max_pages": 40,
+        },
+    )
+    started_clock = monotonic()
+    period = date_period(started_at, int(service.config.get("period_days", 7)))
+    analytics = {}
+    orders = []
+    component_errors = {}
+    http_status = None
+    pages_read = 0
+
+    try:
+        token = required_env(service.config.get("token_env", "MOBILKA_API_TOKEN"))
+        analytics, http_status = fetch_mobile_analytics(service, token, period)
+    except ExternalPollError as exc:
+        component_errors["mobile_api"] = exc
+
+    try:
+        orders_token = required_env(service.config.get("orders_token_env", "KSO_API_TOKEN"))
+        orders_url = (
+            os.environ.get(service.config.get("orders_url_env", "KSO_API_URL"), KSO_DEFAULT_URL).strip()
+            or KSO_DEFAULT_URL
+        )
+        orders, http_status, pages_read = fetch_recent_orders(
+            orders_url,
+            orders_token,
+            service.config.get("source", "mobile_app"),
+            period[0],
+            timeout=service.timeout_seconds,
+            max_pages=int(service.config.get("max_pages", 40)),
+        )
+    except ExternalPollError as exc:
+        component_errors["fiscalization"] = exc
+
+    if len(component_errors) == 2:
+        error = ExternalPollError(
+            "API мобильного приложения и фискализация недоступны",
+            code="MOBILE_ALL_COMPONENTS_DOWN",
+            http_status=next(
+                (item.http_status for item in component_errors.values() if item.http_status),
+                None,
+            ),
+        )
+        payload = error_payload(service, error, started_at)
+        http_status = error.http_status
+    else:
+        payload = build_mobile_app_payload(
+            orders,
+            period,
+            analytics,
+            started_at,
+            component_errors,
+        )
+        error = None
+
+    request_params = {
+        "analytics_period": {"from": period[0].isoformat(), "to": period[-1].isoformat()},
+        "order_source": service.config.get("source", "mobile_app"),
+        "order_pages_read": pages_read,
+        "component_errors": sorted(component_errors),
+    }
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def poll_smsc() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "smsc",
+        name="SMSC KZ / UZ",
+        endpoint="smsc",
+        service_type=ServiceType.APP,
+        unit="из 2 шлюзов online",
+        source_url=SMSC_KZ_BALANCE_URL,
+        config={
+            "mode": "smsc_health",
+            "kz_login_env": "smsc_login_kz",
+            "kz_password_env": "smsc_psw_kz",
+            "uz_login_env": "UZ_SMS_LOGIN",
+            "uz_password_env": "UZ_SMS_PASSWORD",
+            "uz_base_url_env": "UZ_SMS_BASE_URL",
+            "kz_low_balance": 5000,
+        },
+    )
+    started_clock = monotonic()
+    component_errors = {}
+    kz_balance = None
+    kz_currency = "KZT"
+    kz_latency_ms = None
+    uz_latency_ms = None
+    http_status = None
+
+    try:
+        kz_login = required_env(service.config.get("kz_login_env", "smsc_login_kz"))
+        kz_password = required_env(service.config.get("kz_password_env", "smsc_psw_kz"))
+        request_started = monotonic()
+        response, http_status = request_json(
+            SMSC_KZ_BALANCE_URL,
+            params={"login": kz_login, "psw": kz_password, "fmt": 3},
+            timeout=service.timeout_seconds,
+        )
+        kz_latency_ms = elapsed_ms(request_started)
+        if response.get("error") or response.get("error_code"):
+            raise ExternalPollError(
+                "SMSC.kz отклонил авторизацию",
+                code="SMSC_KZ_AUTH_ERROR",
+                http_status=http_status,
+            )
+        kz_balance = decimal_number(response.get("balance"))
+        if kz_balance is None:
+            raise ExternalPollError(
+                "SMSC.kz не вернул баланс",
+                code="SMSC_KZ_INVALID_BALANCE",
+                http_status=http_status,
+            )
+        kz_currency = str(response.get("currency") or "KZT")
+    except ExternalPollError as exc:
+        component_errors["kz"] = exc
+
+    try:
+        uz_login = required_env(service.config.get("uz_login_env", "UZ_SMS_LOGIN"))
+        uz_password = required_env(service.config.get("uz_password_env", "UZ_SMS_PASSWORD"))
+        uz_base_url = required_env(service.config.get("uz_base_url_env", "UZ_SMS_BASE_URL"))
+        http_status, uz_latency_ms = probe_http(
+            smsc_uz_send_url(uz_base_url),
+            basic_auth=(uz_login, uz_password),
+            timeout=service.timeout_seconds,
+        )
+    except ExternalPollError as exc:
+        component_errors["uz"] = exc
+
+    if len(component_errors) == 2:
+        error = ExternalPollError(
+            "SMSC.kz и Play Mobile недоступны",
+            code="SMSC_ALL_GATEWAYS_DOWN",
+            http_status=next(
+                (item.http_status for item in component_errors.values() if item.http_status),
+                None,
+            ),
+        )
+        payload = error_payload(service, error, started_at)
+        http_status = error.http_status
+    else:
+        payload = build_smsc_payload(
+            kz_balance,
+            kz_currency,
+            kz_latency_ms,
+            uz_latency_ms,
+            component_errors,
+            started_at,
+            float(service.config.get("kz_low_balance", 5000)),
+        )
+        error = None
+
+    request_params = {
+        "checks": ["kz_balance", "uz_read_only_get"],
+        "component_errors": sorted(component_errors),
+        "sms_sent": False,
+    }
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
+    return payload
+
+
+def ensure_service(service_id, *, name, endpoint, service_type, unit, source_url, config) -> MonitoredService:
+    defaults = {
+        "name": name,
+        "endpoint_slug": endpoint,
+        "service_type": service_type,
+        "unit": unit,
+        "meta_label": "за 7 дней",
+        "has_park_breakdown": service_type == ServiceType.PARK_TABLE,
+        "is_active": True,
+        "poll_interval_seconds": 300,
+        "source_url": source_url,
+        "timeout_seconds": 30,
+        "config": config,
+        "thresholds": {"retention_days": 30},
+    }
+    service, created = MonitoredService.objects.get_or_create(service_id=service_id, defaults=defaults)
+    if created:
+        return service
+    if service.config.get("mode") == "mock" or service.source_url.startswith("https://example.local"):
+        for field, value in defaults.items():
+            setattr(service, field, value)
+        service.save()
+    return service
+
+
+def amplitude_segmentation_params(event_name: str, period: list, group_by: list[dict]) -> dict:
+    event = {"event_type": event_name, "group_by": group_by}
+    return {
+        "e": json.dumps(event, separators=(",", ":")),
+        "m": "totals",
+        "start": period[0].strftime("%Y%m%d"),
+        "end": period[-1].strftime("%Y%m%d"),
+        "i": 1,
+        "limit": 1000,
+    }
+
+
+def amplitude_dimension_by_group(response: dict) -> dict[str, str]:
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("series"), list):
+        raise ExternalPollError("Amplitude не вернул данные для привязки парков", code="AMPLITUDE_INVALID_PAYLOAD")
+    candidates = defaultdict(lambda: defaultdict(int))
+    for label, series in zip(data.get("seriesLabels", []), data["series"]):
+        raw_label = str(label[-1] if isinstance(label, list) and label else label)
+        dimensions = raw_label.rsplit("; ", 1)
+        if len(dimensions) != 2:
+            continue
+        dimension, group_value = dimensions
+        if dimension == "(none)" or group_value == "(none)":
+            continue
+        candidates[group_value][dimension] += sum(number(value) for value in series)
+    return {
+        group_value: max(values, key=lambda value: (values[value], value))
+        for group_value, values in candidates.items()
+        if values
+    }
+
+
+def infer_restaurant_park_map(city_response: dict, section_response: dict) -> dict[str, str]:
+    cities = amplitude_dimension_by_group(city_response)
+    sections = amplitude_dimension_by_group(section_response)
+    city_parks = {
+        "astana": "Astana Water World",
+        "астана": "Astana Water World",
+        "karaganda": "Karaganda Rock World",
+        "караганда": "Karaganda Rock World",
+        "taraz": "Taraz Ice World",
+        "тараз": "Taraz Ice World",
+        "shymkent": "Shymkent Ice World",
+        "шымкент": "Shymkent Ice World",
+    }
+    section_parks = {
+        "QR столы": "Almaty Magic Forest",
+        "Экстрим зона": "Almaty Rock World",
+        "Зал 2 этаж": "Almaty Rock World",
+        "Зал 1 этаж": "Almaty Ice World",
+        "1 этаж": "Almaty Ice World",
+        "Зал": "Almaty Water World",
+        "Зал 1 Этаж": "Shymkent Ice World",
+        "Зал 2 Этаж": "Shymkent Ice World",
+        "Зал 2й этаж": "Karaganda Rock World",
+        "Самообслуживание КРГ": "Karaganda Rock World",
+    }
+    inferred = {}
+    for group_value in set(cities) | set(sections):
+        city = cities.get(group_value, "").casefold()
+        park_name = next((name for value, name in city_parks.items() if value in city), None)
+        if not park_name:
+            park_name = section_parks.get(sections.get(group_value, ""))
+        if park_name:
+            inferred[group_value] = park_name
+    return inferred
+
+
+def build_restaurant_payload(
+    response: dict,
+    period: list,
+    group_property: str,
+    park_map: dict,
+    checked_at,
+    mapping_summary: dict | None = None,
+) -> dict:
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("series"), list):
+        raise ExternalPollError("Неожиданный ответ Amplitude Dashboard API", code="AMPLITUDE_INVALID_PAYLOAD")
+    x_values = [str(value) for value in data.get("xValues", [])]
+    indices = {value: index for index, value in enumerate(x_values)}
+    park_map = {str(key): str(value) for key, value in park_map.items()}
+    grouped = defaultdict(lambda: [0] * len(period))
+    unmapped = set()
+
+    for label, series in zip(data.get("seriesLabels", []), data["series"]):
+        group_value = str(label[-1] if isinstance(label, list) and label else label)
+        park_name = park_map.get(group_value)
+        if not park_name:
+            park_name = "Не сопоставлено"
+            if any(number(value) for value in series):
+                unmapped.add(group_value)
+        for day_index, day in enumerate(period):
+            source_index = indices.get(day.isoformat())
+            if source_index is not None and source_index < len(series):
+                grouped[park_name][day_index] += number(series[source_index])
+
+    rows = []
+    if park_map:
+        ordered_names = list(dict.fromkeys(PARKS + sorted(set(park_map.values()) - set(PARKS))))
+    else:
+        ordered_names = ["Не сопоставлено"]
+    if "Не сопоставлено" in grouped and "Не сопоставлено" not in ordered_names:
+        ordered_names.append("Не сопоставлено")
+    for park_name in ordered_names:
+        values = grouped.get(park_name, [0] * len(period))
+        states = {
+            index: ("warn" if park_name == "Не сопоставлено" and value else "ok" if value else "no_data")
+            for index, value in enumerate(values)
+        }
+        rows.append({"park": park_name, "values": values, "states": states})
+
+    today = sum(row["values"][-1] for row in rows) if rows else 0
+    week = sum(sum(row["values"]) for row in rows)
+    if unmapped:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"{len(unmapped)} {group_property} не сопоставлены с парками"}]
+    elif week == 0:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "Amplitude не вернул QR-события за 7 дней"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "QR-события получены из Amplitude"}]
+    return park_payload(
+        "restaurant_qr", "restaurant-qr", "Рестораны QR", status, "заходов", rows,
+        today, week, len(unmapped), issues, checked_at,
+        summary={
+            "event": "qr_code_scanned",
+            "unmapped_groups": len(unmapped),
+            "unmapped_values": sorted(unmapped),
+            "park_mapping": mapping_summary or {},
+        },
+    )
+
+
+def fetch_recent_kso_orders(service, token: str, period_from):
+    source = service.config.get("source", "kso")
+    orders, status, pages_read = fetch_recent_orders(
+        service.source_url,
+        token,
+        source,
+        period_from,
+        timeout=service.timeout_seconds,
+        max_pages=int(service.config.get("max_pages", 40)),
+    )
+    park_ids = sorted({row.get("park") for row in orders if row.get("park") is not None})
+    park_names = {}
+    for park_id in park_ids:
+        park, status = request_json(
+            f"{service.source_url.rsplit('/order/', 1)[0]}/park/{park_id}/",
+            bearer_token=token,
+            timeout=service.timeout_seconds,
+        )
+        park_names[park_id] = canonical_park_name(str(park.get("park_name") or park_id))
+    return orders, park_names, status, pages_read
+
+
+def fetch_recent_orders(source_url, token, source, period_from, *, timeout, max_pages):
+    first, status = request_json(
+        source_url,
+        params={"source": source, "page": 1},
+        bearer_token=token,
+        timeout=timeout,
+    )
+    first_rows = paginated_results(first, "API заказов")
+    count = number(first.get("count"))
+    page_size = max(1, len(first_rows))
+    last_page = max(1, math.ceil(count / page_size))
+    orders = []
+    pages_read = 0
+
+    for page in range(last_page, max(0, last_page - max_pages), -1):
+        body, status = request_json(
+            source_url,
+            params={"source": source, "page": page},
+            bearer_token=token,
+            timeout=timeout,
+        )
+        rows = paginated_results(body, "API заказов")
+        pages_read += 1
+        dated_rows = [
+            (parse_timestamp(row.get("c_created") or row.get("time_create")), row)
+            for row in rows
+        ]
+        dated_rows = [(stamp, row) for stamp, row in dated_rows if stamp]
+        orders.extend(
+            row
+            for stamp, row in dated_rows
+            if timezone.localtime(stamp).date() >= period_from
+        )
+        if dated_rows and min(timezone.localtime(stamp).date() for stamp, _ in dated_rows) < period_from:
+            break
+    else:
+        if last_page > max_pages:
+            raise ExternalPollError(
+                f"Превышен лимит страниц заказов source={source}",
+                code="ORDER_PAGE_LIMIT",
+            )
+
+    return orders, status, pages_read
+
+
+def build_kso_payload(orders, park_names, period, checked_at):
+    metrics = defaultdict(lambda: defaultdict(lambda: {"success": 0, "failed": 0}))
+    for order in orders:
+        stamp = parse_timestamp(order.get("c_created") or order.get("time_create"))
+        if not stamp:
+            continue
+        day = timezone.localtime(stamp).date()
+        if day not in period:
+            continue
+        park_name = park_names.get(order.get("park"), str(order.get("park") or "Неизвестный парк"))
+        if str(order.get("status")) == "2":
+            metrics[park_name][day]["success"] += 1
+        elif str(order.get("status")) == "1":
+            metrics[park_name][day]["failed"] += 1
+
+    observed = set(metrics)
+    names = list(dict.fromkeys(PARKS + sorted(observed - set(PARKS))))
+    rows = []
+    total_failed = 0
+    for park_name in names:
+        values = []
+        states = {}
+        details = []
+        for index, day in enumerate(period):
+            cell = metrics[park_name][day]
+            success, failed = cell["success"], cell["failed"]
+            values.append(success)
+            total_failed += failed
+            states[index] = "down" if failed and not success else "warn" if failed else "ok" if success else "no_data"
+            details.append({"date": day.isoformat(), "success": success, "failed": failed})
+        rows.append({"park": park_name, "values": values, "states": states, "details": details})
+
+    today_success = sum(row["values"][-1] for row in rows)
+    week_success = sum(sum(row["values"]) for row in rows)
+    today_failed = sum(metrics[name][period[-1]]["failed"] for name in metrics)
+    if today_failed:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"{today_failed} оплат без фискального чека сегодня"}]
+    elif not orders:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "Нет KSO-заказов за 7 дней"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "KSO-чеки пробиваются"}]
+    return park_payload(
+        "kso_park", "kso-park", "КСО Парк", status, "пробитых чеков", rows,
+        today_success, week_success, today_failed, issues, checked_at,
+        summary={"successful_week": week_success, "failed_week": total_failed, "failed_today": today_failed},
+    )
+
+
+def build_nps_payload(today: dict, week: dict, checked_at) -> dict:
+    sent = number(today.get("total_sent"))
+    delivered = number(today.get("total_delivered"))
+    failed = number(today.get("total_failed"))
+    responded = number(today.get("total_responded"))
+    response_rate = float(today.get("response_rate") or 0)
+    delivery_rate = float(today.get("delivery_rate") or 0)
+    week_sent = number(week.get("total_sent"))
+    week_delivered = number(week.get("total_delivered"))
+    week_failed = number(week.get("total_failed"))
+    week_responded = number(week.get("total_responded"))
+    week_response_rate = float(week.get("response_rate") or 0)
+    week_delivery_rate = float(week.get("delivery_rate") or 0)
+    delivery_tracked = week_delivered > 0 or week_failed > 0
+    if failed:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"{failed} NPS-сообщений не доставлено сегодня"}]
+    elif week_sent == 0:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "Нет NPS-рассылок за 7 дней"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "Статистика NPS получена"}]
+    return {
+        "service_id": "nps",
+        "endpoint": "nps",
+        "name": "NPS рассылки",
+        "status": status,
+        "type": "app",
+        "today": sent,
+        "unit": "отправлено",
+        "week": week_sent,
+        "metaLabel": "за 7 дней",
+        "errors": failed,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {"label": "доставлено (7д)", "value": str(week_delivered) if delivery_tracked else "—",
+             "tone": "ok" if delivery_tracked else ""},
+            {"label": "ответили (7д)", "value": str(week_responded)},
+            {"label": "ответы (7д)", "value": f"{week_response_rate:.1f}%", "tone": "ok"},
+        ],
+        "checks": [
+            {"label": "BigData API", "value": "online", "state": "ok"},
+            {"label": "Доставка", "value": f"{week_delivery_rate:.1f}%" if delivery_tracked else "нет данных",
+             "state": "ok" if delivery_tracked else "no_data"},
+            {"label": "Ошибки", "value": str(failed), "state": "warning" if failed else "ok"},
+        ],
+        "issues": issues,
+        "summary": {
+            "today": {"sent": sent, "delivered": delivered, "failed": failed, "responded": responded,
+                      "response_rate": response_rate, "delivery_rate": delivery_rate},
+            "week": {key: value for key, value in week.items() if isinstance(value, (int, float))},
+        },
+    }
+
+
+def fetch_mobile_analytics(service, token: str, period: list[date]):
+    common = {
+        "created_after": period[0].isoformat(),
+        "created_before": period[-1].isoformat(),
+    }
+    parks_response, http_status = request_json(
+        service.source_url,
+        params={"entity": "parks", "limit": 1000, "offset": 0},
+        token_auth=token,
+        timeout=service.timeout_seconds,
+    )
+    parks = analytics_rows(parks_response, "parks")
+    active_parks = sum(1 for park in parks if park.get("is_active", True))
+
+    active_achievements, http_status = analytics_count(
+        service,
+        token,
+        "achievements",
+        is_active="true",
+    )
+    completed_week, http_status = analytics_count(
+        service,
+        token,
+        "user_achievements",
+        status="completed",
+        **common,
+    )
+    completed_today, http_status = analytics_count(
+        service,
+        token,
+        "user_achievements",
+        status="completed",
+        created_after=period[-1].isoformat(),
+        created_before=period[-1].isoformat(),
+    )
+    claimed_week, http_status = analytics_count(
+        service,
+        token,
+        "claimed_rewards",
+        is_claimed="true",
+        **common,
+    )
+    claimed_today, http_status = analytics_count(
+        service,
+        token,
+        "claimed_rewards",
+        is_claimed="true",
+        created_after=period[-1].isoformat(),
+        created_before=period[-1].isoformat(),
+    )
+    return {
+        "active_parks": active_parks,
+        "parks_total": number(parks_response.get("count")) or len(parks),
+        "active_achievements": active_achievements,
+        "completed_today": completed_today,
+        "completed_week": completed_week,
+        "claimed_today": claimed_today,
+        "claimed_week": claimed_week,
+    }, http_status
+
+
+def analytics_count(service, token, entity, **filters):
+    response, http_status = request_json(
+        service.source_url,
+        params={"entity": entity, "limit": 1, "offset": 0, **filters},
+        token_auth=token,
+        timeout=service.timeout_seconds,
+    )
+    rows = analytics_rows(response, entity)
+    return number(response.get("count")) if "count" in response else len(rows), http_status
+
+
+def analytics_rows(response, entity):
+    if not isinstance(response, dict) or response.get("entity") not in {None, entity}:
+        raise ExternalPollError(
+            f"Mobile API вернул неожиданный entity для {entity}",
+            code="MOBILE_INVALID_ENTITY",
+        )
+    rows = response.get("data")
+    if not isinstance(rows, list):
+        raise ExternalPollError(
+            f"Mobile API не вернул список {entity}",
+            code="MOBILE_INVALID_PAYLOAD",
+        )
+    return rows
+
+
+def build_bigdata_payload(
+    period,
+    daily_counts,
+    latest_event_at,
+    api_latency_ms,
+    checked_at,
+    freshness_warning_hours,
+):
+    today_count = daily_counts[-1] if daily_counts else 0
+    week_count = sum(daily_counts)
+    lag_seconds = None
+    if latest_event_at:
+        lag_seconds = max(0, int((checked_at - latest_event_at).total_seconds()))
+
+    if week_count == 0:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "BigData API доступен, заказов за 7 дней нет"}]
+    elif lag_seconds is not None and lag_seconds > freshness_warning_hours * 3600:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"Последняя запись старше {freshness_warning_hours} ч"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "BigData API отвечает, данные заказов получены"}]
+
+    freshness_value = human_duration(lag_seconds) if lag_seconds is not None else "нет событий"
+    return {
+        "service_id": "bigdata",
+        "endpoint": "bigdata",
+        "name": "Big Data",
+        "status": status,
+        "type": "app",
+        "today": today_count,
+        "unit": "заказов сегодня",
+        "week": week_count,
+        "metaLabel": "за 7 дней",
+        "errors": 0,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {"label": "сегодня", "value": str(today_count)},
+            {"label": "дней с данными", "value": str(sum(1 for value in daily_counts if value))},
+            {"label": "latency API", "value": f"{api_latency_ms} мс", "tone": latency_tone(api_latency_ms)},
+        ],
+        "checks": [
+            {"label": "BigData API", "value": "online", "state": "ok"},
+            {
+                "label": "Свежесть заказов",
+                "value": freshness_value,
+                "state": "warning" if status == Status.WARNING else "no_data" if latest_event_at is None else "ok",
+            },
+            {
+                "label": "Данные за 7 дней",
+                "value": str(week_count),
+                "state": "ok" if week_count else "no_data",
+            },
+        ],
+        "issues": issues,
+        "summary": {
+            "api_latency_ms": api_latency_ms,
+            "latest_event_at": latest_event_at.isoformat() if latest_event_at else None,
+            "data_lag_seconds": lag_seconds,
+            "daily": [
+                {"date": day.isoformat(), "orders": daily_counts[index]}
+                for index, day in enumerate(period)
+            ],
+        },
+    }
+
+
+def build_mobile_app_payload(orders, period, analytics, checked_at, component_errors):
+    metrics = defaultdict(lambda: {"successful": 0, "failed": 0, "amount": 0.0})
+    for order in orders:
+        stamp = parse_timestamp(order.get("c_created") or order.get("time_create"))
+        if not stamp:
+            continue
+        day = timezone.localtime(stamp).date()
+        if day not in period:
+            continue
+        status_value = str(order.get("status"))
+        if status_value == "2":
+            metrics[day]["successful"] += 1
+            metrics[day]["amount"] += decimal_number(order.get("fact_sum")) or 0
+        elif status_value == "1":
+            metrics[day]["failed"] += 1
+
+    today = metrics[period[-1]]
+    successful_week = sum(metrics[day]["successful"] for day in period)
+    failed_week = sum(metrics[day]["failed"] for day in period)
+    amount_week = sum(metrics[day]["amount"] for day in period)
+    average_today = today["amount"] / today["successful"] if today["successful"] else 0
+    error_count = today["failed"] + len(component_errors)
+
+    if component_errors:
+        status = Status.WARNING
+        failed_names = ", ".join(
+            "Mobile API" if key == "mobile_api" else "фискализация"
+            for key in component_errors
+        )
+        issues = [{"tone": "warn", "text": f"Недоступен компонент: {failed_names}"}]
+    elif today["failed"]:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"{today['failed']} оплат без фискального чека сегодня"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "Mobile API и фискализация работают"}]
+
+    analytics_online = "mobile_api" not in component_errors
+    fiscal_online = "fiscalization" not in component_errors
+    total_today = today["successful"] + today["failed"]
+    return {
+        "service_id": "mobile_app",
+        "endpoint": "mobile-app-checks",
+        "name": "Мобильное приложение",
+        "status": status,
+        "type": "app",
+        "today": today["successful"],
+        "unit": "чеков",
+        "week": successful_week,
+        "metaLabel": "за 7 дней",
+        "errors": error_count,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {"label": "сумма сегодня", "value": format_money(today["amount"]), "tone": "ok"},
+            {"label": "средний чек", "value": format_money(average_today)},
+            {
+                "label": "награды сегодня",
+                "value": str(analytics.get("claimed_today", 0)) if analytics_online else "—",
+            },
+        ],
+        "checks": [
+            {
+                "label": "Mobile API",
+                "value": "online" if analytics_online else "offline",
+                "state": "ok" if analytics_online else "down",
+            },
+            {
+                "label": "Фискализация",
+                "value": f"{today['successful']}/{total_today}" if fiscal_online else "offline",
+                "state": "warning" if today["failed"] else "ok" if fiscal_online else "down",
+            },
+            {
+                "label": "Активные парки",
+                "value": str(analytics.get("active_parks", 0)) if analytics_online else "нет данных",
+                "state": "ok" if analytics_online else "no_data",
+            },
+        ],
+        "issues": issues,
+        "summary": {
+            "fiscalization": {
+                "successful_today": today["successful"],
+                "failed_today": today["failed"],
+                "successful_week": successful_week,
+                "failed_week": failed_week,
+                "amount_today": round(today["amount"], 2),
+                "amount_week": round(amount_week, 2),
+            },
+            "achievements": analytics,
+            "daily": [
+                {
+                    "date": day.isoformat(),
+                    "successful": metrics[day]["successful"],
+                    "failed": metrics[day]["failed"],
+                    "amount": round(metrics[day]["amount"], 2),
+                }
+                for day in period
+            ],
+            "component_errors": sorted(component_errors),
+        },
+    }
+
+
+def build_smsc_payload(
+    kz_balance,
+    kz_currency,
+    kz_latency_ms,
+    uz_latency_ms,
+    component_errors,
+    checked_at,
+    low_balance,
+):
+    kz_online = "kz" not in component_errors
+    uz_online = "uz" not in component_errors
+    online_count = int(kz_online) + int(uz_online)
+    low_balance_warning = kz_online and kz_balance < low_balance
+
+    if component_errors:
+        status = Status.WARNING
+        failed = ", ".join(key.upper() for key in component_errors)
+        issues = [{"tone": "warn", "text": f"Недоступен SMS-шлюз: {failed}"}]
+    elif low_balance_warning:
+        status = Status.WARNING
+        issues = [{"tone": "warn", "text": f"Баланс SMSC.kz ниже {low_balance:.0f} {kz_currency}"}]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "Оба SMS-шлюза доступны без отправки SMS"}]
+
+    balance_value = f"{format_plain_number(kz_balance)} {kz_currency}" if kz_online else "—"
+    return {
+        "service_id": "smsc",
+        "endpoint": "smsc",
+        "name": "SMSC KZ / UZ",
+        "status": status,
+        "type": "app",
+        "today": online_count,
+        "unit": "из 2 шлюзов online",
+        "week": round(kz_balance or 0),
+        "metaLabel": "баланс KZ",
+        "errors": len(component_errors),
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {"label": "баланс KZ", "value": balance_value, "tone": "warn" if low_balance_warning else "ok"},
+            {"label": "latency KZ", "value": f"{kz_latency_ms} мс" if kz_online else "offline"},
+            {"label": "latency UZ", "value": f"{uz_latency_ms} мс" if uz_online else "offline"},
+        ],
+        "checks": [
+            {
+                "label": "SMSC.kz API",
+                "value": "online" if kz_online else "offline",
+                "state": "ok" if kz_online else "down",
+            },
+            {
+                "label": "Баланс KZ",
+                "value": balance_value,
+                "state": "warning" if low_balance_warning else "ok" if kz_online else "no_data",
+            },
+            {
+                "label": "Play Mobile UZ",
+                "value": "online (GET)" if uz_online else "offline",
+                "state": "ok" if uz_online else "down",
+            },
+        ],
+        "issues": issues,
+        "summary": {
+            "kz": {
+                "online": kz_online,
+                "balance": kz_balance,
+                "currency": kz_currency,
+                "latency_ms": kz_latency_ms,
+            },
+            "uz": {
+                "online": uz_online,
+                "latency_ms": uz_latency_ms,
+                "probe_method": "GET",
+                "sms_sent": False,
+            },
+            "component_errors": sorted(component_errors),
+        },
+    }
+
+
+def fetch_bitrix_reviews(service, endpoint: str, period: list[date]):
+    rating_field = service.config.get("rating_field", "UF_CRM_1764681576366")
+    review_date_field = service.config.get("review_date_field", "UF_CRM_1764681627030")
+    organization_field = service.config.get("organization_field", "UF_CRM_1764682170302")
+    select = [
+        "ID",
+        "STAGE_ID",
+        "SOURCE_ID",
+        "ORIGIN_ID",
+        rating_field,
+        review_date_field,
+        organization_field,
+        "DATE_CREATE",
+        "DATE_MODIFY",
+    ]
+    filters = {
+        "CATEGORY_ID": int(service.config.get("category_id", 14)),
+        f">={review_date_field}": period[0].isoformat(),
+        f"<={review_date_field}": period[-1].isoformat(),
+        f"!{organization_field}": False,
+    }
+    rows = []
+    start = 0
+    pages_read = 0
+    max_pages = int(service.config.get("max_pages", 40))
+    http_status = None
+    while pages_read < max_pages:
+        body, http_status = request_json(
+            endpoint,
+            json_body={
+                "select": select,
+                "filter": filters,
+                "order": {review_date_field: "ASC", "ID": "ASC"},
+                "start": start,
+            },
+            timeout=max(30, service.timeout_seconds),
+        )
+        if body.get("error"):
+            message = str(body.get("error_description") or body["error"])
+            raise ExternalPollError(f"Bitrix24 API: {message}", code="BITRIX_API_ERROR", http_status=http_status)
+        page = body.get("result")
+        if not isinstance(page, list):
+            raise ExternalPollError("Bitrix24 вернул неожиданный формат", code="BITRIX_INVALID_PAYLOAD")
+        rows.extend(page)
+        pages_read += 1
+        if body.get("next") is None:
+            return rows, http_status, pages_read
+        start = body["next"]
+    raise ExternalPollError(
+        f"Bitrix24 превысил лимит {max_pages * 50} отзывов за период",
+        code="BITRIX_PAGE_LIMIT",
+        http_status=http_status,
+    )
+
+
+def build_bitrix_reviews_payload(reviews: list[dict], service, period: list[date], checked_at) -> dict:
+    rating_field = service.config.get("rating_field", "UF_CRM_1764681576366")
+    review_date_field = service.config.get("review_date_field", "UF_CRM_1764681627030")
+    organization_field = service.config.get("organization_field", "UF_CRM_1764682170302")
+    negative_max = float(service.config.get("negative_rating_max", 3))
+    new_stage = service.config.get("new_stage", "C14:NEW")
+    today = period[-1]
+    aggregates = {
+        "today": 0,
+        "week": 0,
+        "negative_today": 0,
+        "negative_week": 0,
+        "unprocessed_today": 0,
+        "unprocessed_week": 0,
+    }
+    ratings = []
+    sources = defaultdict(int)
+    stages = defaultdict(int)
+    parks = defaultdict(lambda: {"reviews": 0, "negative": 0, "rating_sum": 0.0, "rated": 0})
+    unknown_organizations = set()
+    latest_review_date = None
+
+    for review in reviews:
+        review_date = parse_bitrix_date(review.get(review_date_field))
+        if not review_date or review_date not in period:
+            continue
+        aggregates["week"] += 1
+        if review_date == today:
+            aggregates["today"] += 1
+        latest_review_date = max(latest_review_date, review_date) if latest_review_date else review_date
+
+        rating = decimal_number(review.get(rating_field))
+        is_negative = rating is not None and rating <= negative_max
+        if rating is not None:
+            ratings.append(rating)
+        if is_negative:
+            aggregates["negative_week"] += 1
+            if review_date == today:
+                aggregates["negative_today"] += 1
+
+        stage = str(review.get("STAGE_ID") or "unknown")
+        stages[stage] += 1
+        if stage == new_stage:
+            aggregates["unprocessed_week"] += 1
+            if review_date == today:
+                aggregates["unprocessed_today"] += 1
+
+        organization_id = str(review.get(organization_field) or "").strip()
+        source_id = str(review.get("SOURCE_ID") or "").strip()
+        if organization_id in BITRIX_YANDEX_ORGANIZATIONS or source_id == "7":
+            source = "yandex"
+        elif organization_id in BITRIX_ORGANIZATION_PARKS or source_id in {"6", "UC_TEMO1A"}:
+            source = "2gis"
+        else:
+            source = "unknown"
+        sources[source] += 1
+
+        park_name = BITRIX_ORGANIZATION_PARKS.get(organization_id)
+        if not park_name:
+            if organization_id:
+                unknown_organizations.add(organization_id)
+            continue
+        park = parks[park_name]
+        park["reviews"] += 1
+        park["negative"] += int(is_negative)
+        if rating is not None:
+            park["rating_sum"] += rating
+            park["rated"] += 1
+
+    average_rating = sum(ratings) / len(ratings) if ratings else None
+    park_summary = {}
+    for park_name in PARKS:
+        values = parks[park_name]
+        park_summary[park_name] = {
+            "reviews": values["reviews"],
+            "negative": values["negative"],
+            "average_rating": round(values["rating_sum"] / values["rated"], 2) if values["rated"] else None,
+        }
+
+    issues = []
+    if unknown_organizations:
+        issues.append({"tone": "warn", "text": f"{len(unknown_organizations)} организаций не сопоставлены с парками"})
+    if aggregates["negative_today"]:
+        issues.append({"tone": "warn", "text": f"{aggregates['negative_today']} негативных отзывов сегодня"})
+    elif aggregates["unprocessed_today"]:
+        issues.append({"tone": "warn", "text": f"{aggregates['unprocessed_today']} новых отзывов ждут обработки"})
+
+    if aggregates["week"] == 0:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "Нет отзывов за 7 дней"}]
+    elif issues:
+        status = Status.WARNING
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": "Отзывы Bitrix24 обработаны"}]
+
+    return {
+        "service_id": "gis_reviews",
+        "endpoint": "gis-reviews",
+        "name": "Отзывы 2ГИС",
+        "status": status,
+        "type": "app",
+        "today": aggregates["today"],
+        "unit": "отзывов",
+        "week": aggregates["week"],
+        "metaLabel": "за 7 дней",
+        "errors": aggregates["negative_today"],
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "stats": [
+            {"label": "рейтинг (7д)", "value": f"{average_rating:.1f}" if average_rating is not None else "—",
+             "tone": "ok" if average_rating is not None and average_rating >= 4 else "warn"},
+            {"label": "негатив (7д)", "value": str(aggregates["negative_week"]),
+             "tone": "warn" if aggregates["negative_week"] else "ok"},
+            {"label": "не обработано", "value": str(aggregates["unprocessed_week"]),
+             "tone": "warn" if aggregates["unprocessed_week"] else "ok"},
+        ],
+        "checks": [
+            {"label": "Bitrix24 API", "value": "online", "state": "ok"},
+            {"label": "2ГИС", "value": str(sources["2gis"]), "state": "ok" if sources["2gis"] else "no_data"},
+            {"label": "Яндекс", "value": str(sources["yandex"]), "state": "ok" if sources["yandex"] else "no_data"},
+        ],
+        "issues": issues,
+        "summary": {
+            **aggregates,
+            "average_rating": round(average_rating, 2) if average_rating is not None else None,
+            "sources": dict(sources),
+            "stages": dict(stages),
+            "parks": park_summary,
+            "unknown_organization_ids": sorted(unknown_organizations),
+            "latest_review_date": latest_review_date.isoformat() if latest_review_date else None,
+        },
+    }
+
+
+def park_payload(service_id, endpoint, name, status, unit, rows, today, week, errors, issues, checked_at, summary):
+    return {
+        "service_id": service_id,
+        "endpoint": endpoint,
+        "name": name,
+        "status": status,
+        "type": "park-table",
+        "unit": unit,
+        "today": today,
+        "week": week,
+        "errors": errors,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "rows": rows,
+        "issues": issues,
+        "summary": summary,
+    }
+
+
+def error_payload(service, error: ExternalPollError, checked_at) -> dict:
+    common = {
+        "service_id": service.service_id,
+        "endpoint": service.endpoint_slug,
+        "name": service.name,
+        "status": Status.NO_DATA if error.code.endswith("_ENV_MISSING") else Status.DOWN,
+        "type": service.service_type,
+        "today": 0,
+        "unit": service.unit,
+        "week": 0,
+        "errors": 1,
+        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
+        "issues": [{"tone": "down", "text": str(error)}],
+        "summary": {},
+    }
+    if service.service_type == ServiceType.PARK_TABLE:
+        common["rows"] = []
+    elif service.service_id == "gis_reviews":
+        common["stats"] = [
+            {"label": "рейтинг (7д)", "value": "—"},
+            {"label": "негатив (7д)", "value": "—"},
+            {"label": "не обработано", "value": "—"},
+        ]
+        common["checks"] = [{"label": "Bitrix24 API", "value": "offline", "state": "down"}]
+    elif service.service_id == "bigdata":
+        common["stats"] = [
+            {"label": "сегодня", "value": "—"},
+            {"label": "дней с данными", "value": "—"},
+            {"label": "latency API", "value": "—"},
+        ]
+        common["checks"] = [{"label": "BigData API", "value": "offline", "state": "down"}]
+    elif service.service_id == "mobile_app":
+        common["stats"] = [
+            {"label": "сумма сегодня", "value": "—"},
+            {"label": "средний чек", "value": "—"},
+            {"label": "награды сегодня", "value": "—"},
+        ]
+        common["checks"] = [
+            {"label": "Mobile API", "value": "offline", "state": "down"},
+            {"label": "Фискализация", "value": "offline", "state": "down"},
+        ]
+    elif service.service_id == "smsc":
+        common["stats"] = [
+            {"label": "баланс KZ", "value": "—"},
+            {"label": "latency KZ", "value": "—"},
+            {"label": "latency UZ", "value": "—"},
+        ]
+        common["checks"] = [
+            {"label": "SMSC.kz API", "value": "offline", "state": "down"},
+            {"label": "Play Mobile UZ", "value": "offline", "state": "down"},
+        ]
+    else:
+        common["stats"] = [
+            {"label": "отправлено", "value": "-"},
+            {"label": "доставлено", "value": "-"},
+            {"label": "ответили", "value": "-"},
+        ]
+        common["checks"] = [{"label": "BigData API", "value": "offline", "state": "down"}]
+    return common
+
+
+def persist_poll(service, payload, started_at, duration_ms, http_status, request_params, error):
+    with transaction.atomic():
+        ServiceSnapshot.objects.filter(service=service, snapshot_at__gt=started_at).update(
+            snapshot_at=started_at - timedelta(seconds=1)
+        )
+        poll_log = ServicePollLog.objects.create(
+            service=service,
+            started_at=started_at,
+            finished_at=timezone.now(),
+            duration_ms=duration_ms,
+            status=PollStatus.SUCCESS if payload["status"] == Status.WORKING else PollStatus.ERROR if payload["status"] == Status.DOWN else PollStatus.WARNING,
+            triggered_by="external-services-poller",
+            endpoint_url=service.source_url,
+            http_status=http_status,
+            request_payload=request_params,
+            response_payload={"status": payload["status"], "summary": payload.get("summary", {})},
+            error_code=error.code if error else "",
+            error_message=str(error) if error else "",
+            error_details={"issues": payload.get("issues", [])} if error else {},
+        )
+        snapshot = ServiceSnapshot.objects.create(
+            service=service,
+            business_date=timezone.localdate(started_at),
+            snapshot_at=started_at,
+            status=payload["status"],
+            today_value={"value": payload.get("today", 0)},
+            week_value={"value": payload.get("week", 0)},
+            errors_count=payload.get("errors", 0),
+            parks_count=len(payload.get("rows", [])),
+            display_payload=payload,
+            raw_payload={"source": service.config.get("mode"), "summary": payload.get("summary", {})},
+        )
+        create_child_metrics(snapshot, payload)
+        sync_incident(service, snapshot, poll_log, payload, error)
+        service.status = payload["status"]
+        service.last_poll_at = started_at
+        if payload["status"] == Status.WORKING:
+            service.last_success_at = started_at
+        else:
+            service.last_error_at = started_at
+        service.save(update_fields=["status", "last_poll_at", "last_success_at", "last_error_at", "updated_at"])
+        retention_before = started_at - timedelta(days=int(service.thresholds.get("retention_days", 30)))
+        ServiceSnapshot.objects.filter(service=service, snapshot_at__lt=retention_before).delete()
+        ServicePollLog.objects.filter(service=service, started_at__lt=retention_before).delete()
+
+
+def create_child_metrics(snapshot, payload):
+    if payload.get("type") == ServiceType.PARK_TABLE:
+        for row in payload.get("rows", []):
+            park = Park.objects.filter(name=row["park"]).first()
+            if not park:
+                continue
+            values = []
+            dates = date_period(snapshot.snapshot_at, len(row["values"]))
+            for index, value in enumerate(row["values"]):
+                values.append({"date": dates[index].isoformat(), "value": value, "status": row["states"].get(index, "ok")})
+            ParkMetric.objects.create(
+                snapshot=snapshot,
+                park=park,
+                status=normalize_row_status(row["states"].get(len(row["values"]) - 1, "no_data")),
+                today_value={"value": row["values"][-1] if row["values"] else 0},
+                values_7_days=values,
+                errors_count=sum(1 for state in row["states"].values() if state in {"warn", "warning", "down"}),
+                last_event_at=snapshot.snapshot_at,
+                details={"source": snapshot.service.config.get("mode")},
+            )
+        return
+    for index, check in enumerate(payload.get("checks", []), start=1):
+        ComponentCheck.objects.create(
+            snapshot=snapshot,
+            key=f"external_{index}",
+            label=check["label"],
+            state={"ok": CheckState.OK, "warning": CheckState.WARNING, "warn": CheckState.WARNING,
+                   "down": CheckState.DOWN, "no_data": CheckState.NO_DATA}[check["state"]],
+            value=check.get("value", ""),
+            details={},
+        )
+
+
+def sync_incident(service, snapshot, poll_log, payload, error):
+    service.incidents.filter(error_code__startswith="MOCK_").exclude(
+        status__in=[IncidentStatus.RESOLVED, IncidentStatus.IGNORED]
+    ).update(status=IncidentStatus.RESOLVED, resolved_at=timezone.now())
+    code = f"{service.service_id.upper()}_POLL"
+    opened = service.incidents.filter(error_code=code).exclude(
+        status__in=[IncidentStatus.RESOLVED, IncidentStatus.IGNORED]
+    )
+    if payload["status"] == Status.WORKING:
+        opened.update(status=IncidentStatus.RESOLVED, resolved_at=timezone.now())
+        return
+    message = str(error) if error else payload.get("issues", [{}])[0].get("text", "Требуется проверка")
+    values = {
+        "snapshot": snapshot,
+        "poll_log": poll_log,
+        "severity": Severity.DOWN if payload["status"] == Status.DOWN else Severity.WARNING,
+        "title": f"{service.name}: требуется проверка",
+        "message": message,
+        "error_details": {"summary": payload.get("summary", {})},
+        "last_seen_at": snapshot.snapshot_at,
+        "resolved_at": None,
+    }
+    incident = opened.first()
+    if incident:
+        for field, value in values.items():
+            setattr(incident, field, value)
+        incident.save()
+    else:
+        ServiceIncident.objects.create(
+            service=service, error_code=code, status=IncidentStatus.OPEN,
+            first_seen_at=snapshot.snapshot_at, **values,
+        )
+
+
+def request_json(
+    url,
+    *,
+    params=None,
+    bearer_token=None,
+    token_auth=None,
+    basic_auth=None,
+    json_body=None,
+    timeout=30,
+):
+    if params:
+        url = f"{url}{'&' if '?' in url else '?'}{urlencode(params)}"
+    headers = {"Accept": "application/json"}
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    if token_auth:
+        headers["Authorization"] = f"Token {token_auth}"
+    if basic_auth:
+        encoded = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode()
+        headers["Authorization"] = f"Basic {encoded}"
+    body = None
+    if json_body is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(json_body).encode("utf-8")
+    request = Request(url, data=body, headers=headers)
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            body = json.loads(response.read().decode("utf-8"))
+            return body, response.status
+    except HTTPError as exc:
+        raise ExternalPollError(f"API вернул HTTP {exc.code}", code="EXTERNAL_HTTP_ERROR", http_status=exc.code) from exc
+    except URLError as exc:
+        raise ExternalPollError(f"API недоступен: {exc.reason}", code="EXTERNAL_NETWORK_ERROR") from exc
+    except TimeoutError as exc:
+        raise ExternalPollError("Превышен таймаут API", code="EXTERNAL_TIMEOUT") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ExternalPollError("API вернул некорректный JSON", code="EXTERNAL_INVALID_JSON") from exc
+
+
+def probe_http(url, *, basic_auth=None, timeout=30):
+    headers = {"Accept": "application/json"}
+    if basic_auth:
+        encoded = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode()
+        headers["Authorization"] = f"Basic {encoded}"
+    request = Request(url, headers=headers, method="GET")
+    started = monotonic()
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            response.read(1024)
+            return response.status, elapsed_ms(started)
+    except HTTPError as exc:
+        if exc.code in {400, 405, 415, 422}:
+            return exc.code, elapsed_ms(started)
+        message = "Play Mobile отклонил авторизацию" if exc.code in {401, 403} else f"API вернул HTTP {exc.code}"
+        raise ExternalPollError(
+            message,
+            code="SMSC_UZ_HTTP_ERROR",
+            http_status=exc.code,
+        ) from exc
+    except URLError as exc:
+        raise ExternalPollError(
+            f"Play Mobile недоступен: {exc.reason}",
+            code="SMSC_UZ_NETWORK_ERROR",
+        ) from exc
+    except TimeoutError as exc:
+        raise ExternalPollError(
+            "Превышен таймаут Play Mobile",
+            code="SMSC_UZ_TIMEOUT",
+        ) from exc
+
+
+def dashboard_base_url() -> str:
+    return (
+        os.environ.get("AMPLITUDE_DASHBOARD_URL")
+        or os.environ.get("AMPLITUDE_EXPORT_URL")
+        or AMPLITUDE_DEFAULT_URL
+    ).strip().rstrip("/")
+
+
+def required_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        prefix = name.split("_", 1)[0]
+        raise ExternalPollError(f"Не задана переменная окружения {name}", code=f"{prefix}_ENV_MISSING")
+    return value
+
+
+def json_env_map(name: str) -> dict[str, str]:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ExternalPollError(f"{name} содержит некорректный JSON", code="AMPLITUDE_MAP_INVALID") from exc
+    return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
+
+
+def nps_params(service, date_from, date_to):
+    return {
+        "mailing_source": service.config.get("mailing_source", "whatsapp"),
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+    }
+
+
+def bigdata_order_url(value: str) -> str:
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ExternalPollError(
+            "Некорректный URL интеграции",
+            code="EXTERNAL_URL_INVALID",
+        )
+    if parsed.path.rstrip("/") not in {"", "/api/v1"}:
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", parsed.query, ""))
+    return api_endpoint_url(value, "/api/v1/order/")
+
+
+def mobile_analytics_url(value: str) -> str:
+    return api_endpoint_url(value, "/api/achievements/analytics/")
+
+
+def smsc_uz_send_url(value: str) -> str:
+    return api_endpoint_url(value, "/send")
+
+
+def api_endpoint_url(value: str, endpoint_path: str) -> str:
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ExternalPollError(
+            "Некорректный URL интеграции",
+            code="EXTERNAL_URL_INVALID",
+        )
+    current_path = parsed.path.rstrip("/")
+    endpoint = endpoint_path.rstrip("/")
+    if current_path.endswith(endpoint):
+        path = f"{current_path}/" if endpoint_path.endswith("/") else current_path
+    elif current_path.endswith("/api/v1") and endpoint.startswith("/api/v1/"):
+        path = f"{current_path}{endpoint[len('/api/v1'):]}"
+        if endpoint_path.endswith("/"):
+            path += "/"
+    elif current_path:
+        path = f"{current_path}{endpoint_path if endpoint_path.startswith('/') else '/' + endpoint_path}"
+    else:
+        path = endpoint_path
+    return urlunparse((parsed.scheme, parsed.netloc, path, "", "", ""))
+
+
+def paginated_results(response, source_name):
+    if not isinstance(response, dict) or not isinstance(response.get("results"), list):
+        raise ExternalPollError(
+            f"{source_name} вернул неожиданный ответ",
+            code="EXTERNAL_INVALID_PAYLOAD",
+        )
+    return response["results"]
+
+
+def date_period(checked_at, days: int) -> list:
+    end = timezone.localdate(checked_at)
+    return [end - timedelta(days=index) for index in reversed(range(max(1, days)))]
+
+
+def parse_timestamp(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
+
+
+def parse_bitrix_date(value) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def canonical_park_name(value: str) -> str:
+    lowered = value.casefold()
+    aliases = {
+        "алматы волшебный лес": "Almaty Magic Forest",
+        "алматы мир воды": "Almaty Water World",
+        "алматы мир льда": "Almaty Ice World",
+        "алматы мир скал": "Almaty Rock World",
+    }
+    return aliases.get(lowered, value)
+
+
+def normalize_row_status(value):
+    return {"ok": Status.WORKING, "warn": Status.WARNING, "warning": Status.WARNING,
+            "down": Status.DOWN, "no_data": Status.NO_DATA}.get(value, Status.NO_DATA)
+
+
+def number(value) -> int:
+    try:
+        return int(round(float(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def decimal_number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def human_duration(seconds) -> str:
+    if seconds is None:
+        return "нет данных"
+    if seconds < 60:
+        return f"{seconds} сек"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} мин"
+    return f"{round(seconds / 3600, 1)} ч"
+
+
+def format_money(value) -> str:
+    return f"{round(float(value or 0)):,} ₸".replace(",", " ")
+
+
+def format_plain_number(value) -> str:
+    if value is None:
+        return "—"
+    number_value = float(value)
+    decimals = 0 if number_value.is_integer() else 2
+    return f"{number_value:,.{decimals}f}".replace(",", " ")
+
+
+def latency_tone(value) -> str:
+    return "warn" if value >= 2000 else "ok"
+
+
+def elapsed_ms(started_clock) -> int:
+    return round((monotonic() - started_clock) * 1000)

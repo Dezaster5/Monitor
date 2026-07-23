@@ -221,28 +221,6 @@ DASHBOARD_SERVICES = [
         ],
     },
     {
-        "service_id": "green_api",
-        "endpoint": "green-api",
-        "name": "Green API",
-        "status": "working",
-        "type": "app",
-        "today": 540,
-        "unit": "сообщений",
-        "week": 3800,
-        "errors": 4,
-        "updated": "14:27",
-        "stats": [
-            {"label": "доставлено", "value": "536", "tone": "ok"},
-            {"label": "очередь", "value": "12", "tone": "warn"},
-            {"label": "инстанс", "value": "authorized", "tone": "ok"},
-        ],
-        "checks": [
-            {"label": "Инстанс", "value": "authorized", "state": "ok"},
-            {"label": "Очередь отправки", "value": "12 в очереди", "state": "warn"},
-            {"label": "Webhooks", "value": "online", "state": "ok"},
-        ],
-    },
-    {
         "service_id": "smsc",
         "endpoint": "smsc",
         "name": "SMSC",
@@ -289,25 +267,86 @@ DASHBOARD_SERVICES = [
     {
         "service_id": "internet_lines",
         "endpoint": "internet-lines",
-        "name": "Линии провайдера",
-        "status": "working",
+        "name": "Линии провайдеров",
+        "status": "warning",
         "type": "app",
         "static": True,
-        "today": 63,
-        "unit": "линий online",
-        "metaLabel": "всего",
-        "week": 64,
-        "errors": 1,
-        "updated": "14:29",
+        "today": 7,
+        "unit": "из 7 линий online",
+        "metaLabel": "доступность 24ч",
+        "week": 96.5,
+        "errors": 0,
+        "updated": "14:31",
+        "summary": {
+            "online_lines": 7,
+            "total_lines": 7,
+            "online_percent": 100,
+            "availability_24h": 96.5,
+            "online_locations": 4,
+            "total_locations": 4,
+        },
         "stats": [
-            {"label": "средний пинг", "value": "24 мс", "tone": "ok"},
-            {"label": "потери", "value": "0.2%", "tone": "ok"},
-            {"label": "разрывов", "value": "1", "tone": "warn"},
+            {"label": "линии online", "value": "7/7", "tone": "ok"},
+            {"label": "локации работают", "value": "4/4", "tone": "ok"},
+            {"label": "доступность 24ч", "value": "96.50%", "tone": "warn"},
         ],
         "checks": [
-            {"label": "Основной канал", "value": "online", "state": "ok"},
-            {"label": "Резервный канал", "value": "online", "state": "ok"},
-            {"label": "Astana Water World", "value": "1 разрыв", "state": "warn"},
+            {"label": "Алматы ВМ", "value": "1/1 online", "state": "ok"},
+            {"label": "Алматы ЗМ", "value": "2/2 online", "state": "ok"},
+            {"label": "Астана", "value": "2/2 online", "state": "ok"},
+            {"label": "Думан", "value": "2/2 online", "state": "warn"},
+        ],
+        "locations": [
+            {
+                "code": "almaty-vm",
+                "name": "Алматы ВМ",
+                "status": "working",
+                "online_lines": 1,
+                "total_lines": 1,
+                "availability_24h": 100,
+                "lines": [
+                    {"code": "almaty-vm-megatel", "provider": "MEGATEL-NET", "host": "46.8.25.195", "status": "working", "state": "online", "latency_ms": 4.1, "packet_loss_percent": 0, "availability_24h": 100, "history": [True, True, True, True, True, True]},
+                ],
+            },
+            {
+                "code": "almaty-zm",
+                "name": "Алматы ЗМ",
+                "status": "working",
+                "online_lines": 2,
+                "total_lines": 2,
+                "availability_24h": 99.9,
+                "lines": [
+                    {"code": "almaty-zm-bazis", "provider": "BAZIS-TELECOM", "host": "89.107.99.103", "status": "working", "state": "online", "latency_ms": 5.7, "packet_loss_percent": 0, "availability_24h": 99.86, "history": [True, True, True, True, True, True]},
+                    {"code": "almaty-zm-nls", "provider": "NLS", "host": "87.255.198.245", "status": "working", "state": "online", "latency_ms": 3.6, "packet_loss_percent": 0, "availability_24h": 99.93, "history": [True, True, True, True, True, True]},
+                ],
+            },
+            {
+                "code": "astana",
+                "name": "Астана",
+                "status": "working",
+                "online_lines": 2,
+                "total_lines": 2,
+                "availability_24h": 100,
+                "lines": [
+                    {"code": "astana-line-1", "provider": "Канал 1", "host": "195.189.70.133", "status": "working", "state": "online", "latency_ms": 19.2, "packet_loss_percent": 0, "availability_24h": 100, "history": [True, True, True, True, True, True]},
+                    {"code": "astana-line-2", "provider": "Канал 2", "host": "45.8.119.9", "status": "working", "state": "online", "latency_ms": 19.8, "packet_loss_percent": 0, "availability_24h": 100, "history": [True, True, True, True, True, True]},
+                ],
+            },
+            {
+                "code": "duman",
+                "name": "Думан",
+                "status": "warning",
+                "online_lines": 2,
+                "total_lines": 2,
+                "availability_24h": 87.85,
+                "lines": [
+                    {"code": "duman-kaznetcom", "provider": "KazNetCom", "host": "194.31.135.29", "status": "warning", "state": "online", "latency_ms": 3.8, "packet_loss_percent": 0, "availability_24h": 82.85, "history": [True, True, False, True, True, True]},
+                    {"code": "duman-nls", "provider": "NLS", "host": "79.143.23.229", "status": "warning", "state": "online", "latency_ms": 4.7, "packet_loss_percent": 0, "availability_24h": 92.85, "history": [True, True, True, False, True, True]},
+                ],
+            },
+        ],
+        "issues": [
+            {"tone": "warn", "text": "Думан: доступность каналов за период ниже 99%"},
         ],
     },
     {
@@ -332,28 +371,6 @@ DASHBOARD_SERVICES = [
             {"label": "Свежесть данных", "value": "2 мин", "state": "ok"},
         ],
     },
-    {
-        "service_id": "sip_telephony",
-        "endpoint": "sip-telephony",
-        "name": "SIP-телефония",
-        "status": "working",
-        "type": "app",
-        "today": 248,
-        "unit": "звонков",
-        "week": 1640,
-        "errors": 0,
-        "updated": "14:29",
-        "stats": [
-            {"label": "входящие", "value": "150"},
-            {"label": "исходящие", "value": "98"},
-            {"label": "пропущено", "value": "12", "tone": "warn"},
-        ],
-        "checks": [
-            {"label": "Регистрация транка", "value": "online", "state": "ok"},
-            {"label": "Каналы", "value": "18/30", "state": "ok"},
-            {"label": "Качество (MOS)", "value": "4.2", "state": "ok"},
-        ],
-    },
 ]
 
 EVENTS = [
@@ -364,7 +381,6 @@ EVENTS = [
     {"lvl": "warning", "svc": "AvaTracker", "txt": "FaceID и геолокация дали 3 ошибки за день"},
     {"lvl": "warning", "svc": "Web Kassa", "txt": "3 чека в офлайн-очереди ОФД"},
     {"lvl": "warning", "svc": "Линии провайдера · Astana Water World", "txt": "1 кратковременный разрыв канала"},
-    {"lvl": "warning", "svc": "Green API", "txt": "12 сообщений в очереди отправки"},
     {"lvl": "warning", "svc": "Отзывы 2ГИС", "txt": "2 новые жалобы без ответа"},
 ]
 
@@ -380,8 +396,11 @@ def date_range(days: int = 7) -> list[str]:
 
 def updated_at(time_value: str) -> str:
     hour, minute = [int(part) for part in time_value.split(":")]
-    current = now().replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return current.isoformat()
+    current = now()
+    candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate > current:
+        candidate = current - timedelta(minutes=1)
+    return candidate.isoformat()
 
 
 def is_pair(value) -> bool:

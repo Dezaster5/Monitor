@@ -4,10 +4,14 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from monitoring import mock_data
+from monitoring.external_services import disable_removed_services
+from monitoring.internet_lines import seed_default_internet_lines
 from monitoring.models import (
     CheckState,
     ComponentCheck,
     IncidentStatus,
+    InternetLine,
+    InternetLineProbe,
     MonitoredService,
     Park,
     ParkMetric,
@@ -36,8 +40,13 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if options["reset"]:
             self.reset_data()
-        elif options["skip_if_services_exist"] and MonitoredService.objects.exists():
-            self.stdout.write("Monitoring mock data already exists, seed skipped.")
+
+        internet_lines_count = seed_default_internet_lines()
+        disable_removed_services()
+        if not options["reset"] and options["skip_if_services_exist"] and MonitoredService.objects.exists():
+            self.stdout.write(
+                f"Monitoring mock data already exists, service seed skipped; internet lines synced: {internet_lines_count}."
+            )
             return
 
         parks = self.seed_parks()
@@ -56,10 +65,13 @@ class Command(BaseCommand):
             created_incidents += self.create_incidents(service, service_data, snapshot, poll_log, parks)
 
         self.stdout.write(self.style.SUCCESS(
-            f"Готово: сервисов {created_services}, снимков {created_snapshots}, инцидентов {created_incidents}."
+            f"Готово: сервисов {created_services}, интернет-линий {internet_lines_count}, "
+            f"снимков {created_snapshots}, инцидентов {created_incidents}."
         ))
 
     def reset_data(self):
+        InternetLineProbe.objects.all().delete()
+        InternetLine.objects.all().delete()
         ServiceIncident.objects.all().delete()
         ComponentCheck.objects.all().delete()
         ParkMetric.objects.all().delete()
@@ -87,6 +99,7 @@ class Command(BaseCommand):
 
     def upsert_service(self, data: dict) -> MonitoredService:
         service_type = ServiceType.PARK_TABLE if data["type"] == "park-table" else ServiceType.APP
+        is_internet_lines = data["service_id"] == "internet_lines"
         service, _ = MonitoredService.objects.update_or_create(
             service_id=data["service_id"],
             defaults={
@@ -98,9 +111,13 @@ class Command(BaseCommand):
                 "has_park_breakdown": service_type == ServiceType.PARK_TABLE,
                 "is_active": True,
                 "status": normalize_status(data["status"]),
-                "poll_interval_seconds": 60 if data["service_id"] in {"internet_lines", "sip_telephony"} else 300,
-                "source_url": f"https://example.local/api/{data['endpoint']}",
-                "config": {"mode": "mock", "endpoint": data["endpoint"]},
+                "poll_interval_seconds": 60 if data["service_id"] == "internet_lines" else 300,
+                "source_url": "" if is_internet_lines else f"https://example.local/api/{data['endpoint']}",
+                "config": (
+                    {"mode": "icmp", "history_hours": 24}
+                    if is_internet_lines
+                    else {"mode": "mock", "endpoint": data["endpoint"]}
+                ),
                 "thresholds": default_thresholds(data),
                 "last_poll_at": mock_data.updated_at(data["updated"]),
                 "last_success_at": mock_data.updated_at(data["updated"]) if data["status"] != "down" else None,
@@ -220,6 +237,9 @@ class Command(BaseCommand):
             )
 
     def create_incidents(self, service: MonitoredService, data: dict, snapshot: ServiceSnapshot, poll_log: ServicePollLog, parks: dict[str, Park]) -> int:
+        if service.service_id in {"internet_lines", "avatracker", "restaurant_qr", "kso_park", "nps", "gis_reviews"}:
+            return 0
+
         count = 0
 
         for issue in data.get("issues", []):

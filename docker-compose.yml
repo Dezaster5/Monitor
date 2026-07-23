@@ -19,6 +19,69 @@ services:
       retries: 6
       start_period: 20s
 
+  internet-poller:
+    build:
+      context: ./backend
+    command: ["python", "manage.py", "poll_internet_lines", "--watch", "--interval", "60"]
+    environment:
+      DJANGO_DEBUG: "1"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
+      SQLITE_PATH: "/data/db.sqlite3"
+    volumes:
+      - backend_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  avatracker-poller:
+    build:
+      context: ./backend
+    command: ["python", "manage.py", "poll_avatracker", "--watch", "--interval", "300"]
+    environment:
+      DJANGO_DEBUG: "1"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
+      SQLITE_PATH: "/data/db.sqlite3"
+      AVATRACKER_API_TOKEN: "${AVATRACKER_API_TOKEN:-}"
+    volumes:
+      - backend_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  external-services-poller:
+    build:
+      context: ./backend
+    command: ["python", "manage.py", "poll_external_services", "--watch", "--interval", "300"]
+    environment:
+      DJANGO_DEBUG: "1"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
+      SQLITE_PATH: "/data/db.sqlite3"
+      AMPLITUDE_API_KEY: "${AMPLITUDE_API_KEY:-}"
+      AMPLITUDE_SECRET_KEY: "${AMPLITUDE_SECRET_KEY:-}"
+      AMPLITUDE_DASHBOARD_URL: "${AMPLITUDE_DASHBOARD_URL:-}"
+      AMPLITUDE_EXPORT_URL: "${AMPLITUDE_EXPORT_URL:-}"
+      AMPLITUDE_PARK_MAP: "${AMPLITUDE_PARK_MAP:-}"
+      KSO_API_TOKEN: "${KSO_API_TOKEN:-}"
+      NPS_API_TOKEN: "${NPS_API_TOKEN:-}"
+      2GIS_API:
+      BIGDATA_API: "${BIGDATA_API:-}"
+      BIGDATA_API_TOKEN: "${BIGDATA_API_TOKEN:-}"
+      MOBILKA_API: "${MOBILKA_API:-}"
+      MOBILKA_API_TOKEN: "${MOBILKA_API_TOKEN:-}"
+      smsc_login_kz: "${smsc_login_kz:-}"
+      smsc_psw_kz: "${smsc_psw_kz:-}"
+      UZ_SMS_LOGIN: "${UZ_SMS_LOGIN:-}"
+      UZ_SMS_PASSWORD: "${UZ_SMS_PASSWORD:-}"
+      UZ_SMS_BASE_URL: "${UZ_SMS_BASE_URL:-}"
+    volumes:
+      - backend_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
