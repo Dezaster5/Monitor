@@ -34,7 +34,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "almaty-vm-megatel",
         "location_code": "almaty-vm",
-        "location_name": "Алматы ВМ",
+        "location_name": "Water world Almaty",
         "provider": "MEGATEL-NET",
         "host": "46.8.25.195",
         "sort_order": 10,
@@ -42,7 +42,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "almaty-zm-bazis",
         "location_code": "almaty-zm",
-        "location_name": "Алматы ЗМ",
+        "location_name": "Winter world Almaty",
         "provider": "BAZIS-TELECOM",
         "host": "89.107.99.103",
         "sort_order": 20,
@@ -50,7 +50,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "almaty-zm-nls",
         "location_code": "almaty-zm",
-        "location_name": "Алматы ЗМ",
+        "location_name": "Winter world Almaty",
         "provider": "NLS",
         "host": "87.255.198.245",
         "sort_order": 21,
@@ -58,7 +58,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "astana-line-1",
         "location_code": "astana",
-        "location_name": "Астана",
+        "location_name": "Water world Astana",
         "provider": "Канал 1",
         "host": "195.189.70.133",
         "sort_order": 30,
@@ -66,7 +66,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "astana-line-2",
         "location_code": "astana",
-        "location_name": "Астана",
+        "location_name": "Water world Astana",
         "provider": "Канал 2",
         "host": "45.8.119.9",
         "sort_order": 31,
@@ -74,7 +74,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "duman-kaznetcom",
         "location_code": "duman",
-        "location_name": "Думан",
+        "location_name": "Magic forest Almaty",
         "provider": "KazNetCom",
         "host": "194.31.135.29",
         "sort_order": 40,
@@ -82,7 +82,7 @@ DEFAULT_INTERNET_LINES = [
     {
         "code": "duman-nls",
         "location_code": "duman",
-        "location_name": "Думан",
+        "location_name": "Magic forest Almaty",
         "provider": "NLS",
         "host": "79.143.23.229",
         "sort_order": 41,

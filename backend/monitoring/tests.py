@@ -11,6 +11,7 @@ from .external_services import (
     build_bitrix_reviews_payload,
     build_mobile_app_payload,
     build_mobile_kassa_payload,
+    build_nps_payload,
     build_smsc_payload,
     bigdata_cash_register_url,
     bigdata_order_url,
@@ -197,9 +198,31 @@ class ExternalBusinessPayloadTests(TestCase):
         self.assertNotIn("guest_phone", str(payload))
         self.assertNotIn("ИП Абзал", str(payload))
 
+    def test_nps_is_split_by_park_as_sent_and_responded_pairs(self):
+        park_metrics = {
+            "Almaty Rock World": [
+                {
+                    "date": day.isoformat(),
+                    "sent": index + 10,
+                    "responded": index + 2,
+                    "failed": 0,
+                    "response_rate": 20,
+                }
+                for index, day in enumerate(self.period)
+            ],
+        }
+
+        payload = build_nps_payload(park_metrics, self.period, self.checked_at)
+
+        self.assertEqual(payload["type"], "park-table")
+        self.assertEqual(payload["unit"], "пришло/ответили")
+        self.assertEqual(payload["rows"][0]["values"][-1], [16, 8])
+        self.assertEqual(payload["summary"]["today"], {"sent": 16, "responded": 8, "failed": 0})
+        self.assertNotIn("phone_number", str(payload))
+
     def test_smsc_warns_on_low_balance_and_records_read_only_probe(self):
         payload = build_smsc_payload(
-            4500,
+            4500.6,
             "KZT",
             120,
             180,
@@ -210,6 +233,8 @@ class ExternalBusinessPayloadTests(TestCase):
 
         self.assertEqual(payload["status"], Status.WARNING)
         self.assertEqual(payload["today"], 2)
+        self.assertEqual(payload["stats"][0]["value"], "4 501 KZT")
+        self.assertEqual(payload["summary"]["kz"]["balance"], 4501)
         self.assertFalse(payload["summary"]["uz"]["sms_sent"])
         self.assertEqual(payload["summary"]["uz"]["probe_method"], "GET")
 

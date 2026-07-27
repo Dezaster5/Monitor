@@ -155,6 +155,16 @@ function visibleApps(apps, page) {
   };
 }
 
+function visibleParkServices(tables, page) {
+  const rotatingIds = new Set(["restaurant_qr", "nps"]);
+  const fixed = tables.filter((service) => !rotatingIds.has(service.service_id));
+  const rotating = ["restaurant_qr", "nps"]
+    .map((serviceId) => tables.find((service) => service.service_id === serviceId))
+    .filter(Boolean);
+  const selected = rotating.length ? rotating[page % rotating.length] : null;
+  return selected ? fixed.concat(selected) : fixed;
+}
+
 function shortName(name) {
   return name
     .replace("Мобильное приложение HR", "HR Tech")
@@ -219,6 +229,7 @@ function App() {
   const dateLabels = dashboard?.date_labels?.map((date) => date.slice(5).split("-").reverse().join(".")) || [];
   const tables = services.filter((service) => service.type === "park-table");
   const apps = services.filter((service) => service.type === "app");
+  const visibleTables = visibleParkServices(tables, parkPage);
   const counts = useMemo(() => buildCounts(services), [services]);
   const appSelection = visibleApps(apps, appPage);
   const updatedAt = dashboard?.generated_at ? new Date(dashboard.generated_at) : clock;
@@ -232,10 +243,10 @@ function App() {
         <div className="rowwrap">
           <div className="caption">
             <div className="ct">Парки · бизнес-метрики</div>
-            <div className="cn"><span className="pin">проблемные парки закреплены</span> · остальные листаются каждые 30с</div>
+            <div className="cn"><span className="pin">проблемные парки закреплены</span> · QR / NPS и строки сменяются каждые 30с</div>
           </div>
           <section className="park-row">
-            {tables.map((service, index) => (
+            {visibleTables.map((service, index) => (
               <ParkTableCard
                 key={service.service_id}
                 service={service}
@@ -263,7 +274,7 @@ function App() {
               <AppCard
                 key={service.service_id}
                 service={service}
-                delay={(tables.length + index) * 60}
+                delay={(visibleTables.length + index) * 60}
               />
             ))}
           </section>

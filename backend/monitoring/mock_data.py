@@ -93,22 +93,21 @@ DASHBOARD_SERVICES = [
         "endpoint": "nps",
         "name": "NPS рассылки",
         "status": "working",
-        "type": "app",
-        "today": 180,
-        "unit": "отправлено",
-        "week": 970,
-        "errors": 2,
+        "type": "park-table",
+        "unit": "пришло/ответили",
         "updated": "14:28",
-        "stats": [
-            {"label": "доставлено", "value": "176", "tone": "ok"},
-            {"label": "ответили", "value": "42"},
-            {"label": "NPS", "value": "+64", "tone": "ok"},
+        "errors": 0,
+        "rows": [
+            {"park": "Almaty Rock World", "values": [[38, 11], [42, 13], [40, 12], [45, 14], [41, 12], [44, 14], [48, 15]]},
+            {"park": "Almaty Ice World", "values": [[27, 8], [29, 9], [31, 10], [28, 9], [30, 9], [32, 10], [34, 11]]},
+            {"park": "Almaty Water World", "values": [[39, 14], [41, 15], [43, 16], [40, 14], [45, 17], [42, 15], [46, 17]]},
+            {"park": "Almaty Magic Forest", "values": [[48, 18], [50, 19], [52, 20], [49, 18], [53, 20], [51, 19], [55, 21]]},
+            {"park": "Astana Water World", "values": [[36, 11], [38, 12], [37, 12], [40, 13], [39, 12], [41, 13], [43, 14]]},
+            {"park": "Karaganda Rock World", "values": [[33, 12], [35, 13], [34, 12], [36, 13], [37, 14], [35, 13], [39, 14]]},
+            {"park": "Taraz Ice World", "values": [[15, 0], [17, 0], [16, 0], [18, 0], [17, 0], [19, 0], [20, 0]]},
+            {"park": "Shymkent Ice World", "values": [[34, 7], [36, 7], [35, 7], [37, 8], [38, 8], [36, 7], [40, 8]]},
         ],
-        "checks": [
-            {"label": "BigData API", "value": "online", "state": "ok"},
-            {"label": "Очередь отправки", "value": "2 retry", "state": "warn"},
-            {"label": "CRM webhooks", "value": "stable", "state": "ok"},
-        ],
+        "issues": [{"tone": "ok", "text": "BigData: NPS получен по 8 паркам"}],
     },
     {
         "service_id": "avatracker",
@@ -291,15 +290,15 @@ DASHBOARD_SERVICES = [
             {"label": "доступность 24ч", "value": "96.50%", "tone": "warn"},
         ],
         "checks": [
-            {"label": "Алматы ВМ", "value": "1/1 online", "state": "ok"},
-            {"label": "Алматы ЗМ", "value": "2/2 online", "state": "ok"},
-            {"label": "Астана", "value": "2/2 online", "state": "ok"},
-            {"label": "Думан", "value": "2/2 online", "state": "warn"},
+            {"label": "Water world Almaty", "value": "1/1 online", "state": "ok"},
+            {"label": "Winter world Almaty", "value": "2/2 online", "state": "ok"},
+            {"label": "Water world Astana", "value": "2/2 online", "state": "ok"},
+            {"label": "Magic forest Almaty", "value": "2/2 online", "state": "warn"},
         ],
         "locations": [
             {
                 "code": "almaty-vm",
-                "name": "Алматы ВМ",
+                "name": "Water world Almaty",
                 "status": "working",
                 "online_lines": 1,
                 "total_lines": 1,
@@ -310,7 +309,7 @@ DASHBOARD_SERVICES = [
             },
             {
                 "code": "almaty-zm",
-                "name": "Алматы ЗМ",
+                "name": "Winter world Almaty",
                 "status": "working",
                 "online_lines": 2,
                 "total_lines": 2,
@@ -322,7 +321,7 @@ DASHBOARD_SERVICES = [
             },
             {
                 "code": "astana",
-                "name": "Астана",
+                "name": "Water world Astana",
                 "status": "working",
                 "online_lines": 2,
                 "total_lines": 2,
@@ -334,7 +333,7 @@ DASHBOARD_SERVICES = [
             },
             {
                 "code": "duman",
-                "name": "Думан",
+                "name": "Magic forest Almaty",
                 "status": "warning",
                 "online_lines": 2,
                 "total_lines": 2,
@@ -346,7 +345,7 @@ DASHBOARD_SERVICES = [
             },
         ],
         "issues": [
-            {"tone": "warn", "text": "Думан: доступность каналов за период ниже 99%"},
+            {"tone": "warn", "text": "Magic forest Almaty: доступность каналов за период ниже 99%"},
         ],
     },
     {
@@ -380,7 +379,7 @@ EVENTS = [
     {"lvl": "warning", "svc": "NPS рассылки", "txt": "2 события BigData находятся в повторной обработке"},
     {"lvl": "warning", "svc": "AvaTracker", "txt": "FaceID и геолокация дали 3 ошибки за день"},
     {"lvl": "warning", "svc": "Web Kassa", "txt": "3 чека в офлайн-очереди ОФД"},
-    {"lvl": "warning", "svc": "Линии провайдера · Astana Water World", "txt": "1 кратковременный разрыв канала"},
+    {"lvl": "warning", "svc": "Линии провайдеров · Water world Astana", "txt": "1 кратковременный разрыв канала"},
     {"lvl": "warning", "svc": "Отзывы 2ГИС", "txt": "2 новые жалобы без ответа"},
 ]
 

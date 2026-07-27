@@ -5,6 +5,7 @@ import json
 import math
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from time import monotonic
 from urllib.error import HTTPError, URLError
@@ -58,6 +59,16 @@ BITRIX_ORGANIZATION_PARKS = {
     "56242282148": "Taraz Ice World",
 }
 BITRIX_YANDEX_ORGANIZATIONS = {"46605966532", "56242282148"}
+NPS_PARK_IDS = {
+    "Almaty Rock World": 5,
+    "Almaty Ice World": 6,
+    "Almaty Water World": 5000010,
+    "Almaty Magic Forest": 5000012,
+    "Astana Water World": 4,
+    "Karaganda Rock World": 10,
+    "Taraz Ice World": 5000014,
+    "Shymkent Ice World": 2,
+}
 
 
 class ExternalPollError(Exception):
@@ -224,37 +235,53 @@ def poll_kso_park() -> dict:
 
 def poll_nps() -> dict:
     started_at = timezone.now()
+    default_config = {
+        "mode": "nps_statistics_by_park",
+        "token_env": "NPS_API_TOKEN",
+        "period_days": 7,
+        "mailing_source": "whatsapp",
+        "park_ids": NPS_PARK_IDS,
+    }
     service = ensure_service(
         "nps",
         name="NPS рассылки",
         endpoint="nps",
-        service_type=ServiceType.APP,
-        unit="отправлено",
+        service_type=ServiceType.PARK_TABLE,
+        unit="пришло/ответили",
         source_url=os.environ.get("NPS_API_URL", NPS_DEFAULT_URL).strip() or NPS_DEFAULT_URL,
-        config={
-            "mode": "nps_statistics",
-            "token_env": "NPS_API_TOKEN",
-            "period_days": 7,
-            "mailing_source": "whatsapp",
-        },
+        config=default_config,
     )
+    merged_config = {**default_config, **service.config}
+    merged_config["mode"] = default_config["mode"]
+    service_updates = []
+    for field, value in (
+        ("service_type", ServiceType.PARK_TABLE),
+        ("unit", "пришло/ответили"),
+        ("has_park_breakdown", True),
+        ("config", merged_config),
+    ):
+        if getattr(service, field) != value:
+            setattr(service, field, value)
+            service_updates.append(field)
+    if service_updates:
+        service.save(update_fields=[*service_updates, "updated_at"])
+
     started_clock = monotonic()
     try:
         token = required_env(service.config.get("token_env", "NPS_API_TOKEN"))
         period = date_period(started_at, int(service.config.get("period_days", 7)))
-        # BigData treats date_to as an exclusive boundary. Equal dates always
-        # produce an empty result, so include the next calendar day.
-        period_end = period[-1] + timedelta(days=1)
-        today_params = nps_params(service, period[-1], period_end)
-        week_params = nps_params(service, period[0], period_end)
-        today_data, http_status = request_json(
-            service.source_url, params=today_params, bearer_token=token, timeout=service.timeout_seconds
+        park_metrics, http_status = fetch_nps_park_metrics(
+            service,
+            token,
+            period,
         )
-        week_data, http_status = request_json(
-            service.source_url, params=week_params, bearer_token=token, timeout=service.timeout_seconds
-        )
-        payload = build_nps_payload(today_data, week_data, started_at)
-        request_params = {"today": today_params, "period": week_params}
+        payload = build_nps_payload(park_metrics, period, started_at)
+        request_params = {
+            "date_from": period[0].isoformat(),
+            "date_to": (period[-1] + timedelta(days=1)).isoformat(),
+            "parks": len(park_metrics),
+            "grouping": "park_id",
+        }
         error = None
     except ExternalPollError as exc:
         http_status = exc.http_status
@@ -1011,60 +1038,130 @@ def build_kso_payload(orders, park_names, period, checked_at):
     )
 
 
-def build_nps_payload(today: dict, week: dict, checked_at) -> dict:
-    sent = number(today.get("total_sent"))
-    delivered = number(today.get("total_delivered"))
-    failed = number(today.get("total_failed"))
-    responded = number(today.get("total_responded"))
-    response_rate = float(today.get("response_rate") or 0)
-    delivery_rate = float(today.get("delivery_rate") or 0)
-    week_sent = number(week.get("total_sent"))
-    week_delivered = number(week.get("total_delivered"))
-    week_failed = number(week.get("total_failed"))
-    week_responded = number(week.get("total_responded"))
-    week_response_rate = float(week.get("response_rate") or 0)
-    week_delivery_rate = float(week.get("delivery_rate") or 0)
-    delivery_tracked = week_delivered > 0 or week_failed > 0
-    if failed:
+def fetch_nps_park_metrics(service, token, period):
+    configured_ids = service.config.get("park_ids") or NPS_PARK_IDS
+    park_ids = {
+        park_name: number(configured_ids.get(park_name, park_id))
+        for park_name, park_id in NPS_PARK_IDS.items()
+    }
+
+    def fetch_park(item):
+        park_name, park_id = item
+        daily = []
+        status = None
+        for day in period:
+            data, status = request_json(
+                service.source_url,
+                params=nps_params(service, day, day + timedelta(days=1), park_id),
+                bearer_token=token,
+                timeout=service.timeout_seconds,
+            )
+            if not isinstance(data, dict):
+                raise ExternalPollError(
+                    "BigData NPS вернул неожиданный ответ",
+                    code="NPS_INVALID_PAYLOAD",
+                    http_status=status,
+                )
+            daily.append({
+                "date": day.isoformat(),
+                "sent": number(data.get("total_sent")),
+                "responded": number(data.get("total_responded")),
+                "failed": number(data.get("total_failed")),
+                "response_rate": float(data.get("response_rate") or 0),
+            })
+        return park_name, daily, status
+
+    with ThreadPoolExecutor(max_workers=len(park_ids)) as executor:
+        fetched = list(executor.map(fetch_park, park_ids.items()))
+
+    return (
+        {park_name: daily for park_name, daily, _ in fetched},
+        next((status for _, _, status in fetched if status is not None), None),
+    )
+
+
+def build_nps_payload(park_metrics: dict, period: list[date], checked_at) -> dict:
+    rows = []
+    today_sent = 0
+    today_responded = 0
+    week_sent = 0
+    week_responded = 0
+    today_failed = 0
+    week_failed = 0
+
+    for park_name in PARKS:
+        daily_by_date = {
+            item["date"]: item
+            for item in park_metrics.get(park_name, [])
+        }
+        values = []
+        states = {}
+        details = []
+        for index, day in enumerate(period):
+            item = daily_by_date.get(day.isoformat(), {})
+            sent = number(item.get("sent"))
+            responded = number(item.get("responded"))
+            failed = number(item.get("failed"))
+            values.append([sent, responded])
+            states[index] = "warn" if failed else "ok" if sent else "no_data"
+            details.append({
+                "date": day.isoformat(),
+                "sent": sent,
+                "responded": responded,
+                "failed": failed,
+                "response_rate": float(item.get("response_rate") or 0),
+            })
+            week_sent += sent
+            week_responded += responded
+            week_failed += failed
+            if day == period[-1]:
+                today_sent += sent
+                today_responded += responded
+                today_failed += failed
+        rows.append({
+            "park": park_name,
+            "values": values,
+            "states": states,
+            "details": details,
+        })
+
+    if today_failed:
         status = Status.WARNING
-        issues = [{"tone": "warn", "text": f"{failed} NPS-сообщений не доставлено сегодня"}]
+        issues = [{"tone": "warn", "text": f"{today_failed} ошибок NPS-рассылки сегодня"}]
     elif week_sent == 0:
         status = Status.NO_DATA
         issues = [{"tone": "warn", "text": "Нет NPS-рассылок за 7 дней"}]
     else:
         status = Status.WORKING
-        issues = [{"tone": "ok", "text": "Статистика NPS получена"}]
-    return {
-        "service_id": "nps",
-        "endpoint": "nps",
-        "name": "NPS рассылки",
-        "status": status,
-        "type": "app",
-        "today": sent,
-        "unit": "отправлено",
-        "week": week_sent,
-        "metaLabel": "за 7 дней",
-        "errors": failed,
-        "updated": timezone.localtime(checked_at).strftime("%H:%M"),
-        "stats": [
-            {"label": "доставлено (7д)", "value": str(week_delivered) if delivery_tracked else "—",
-             "tone": "ok" if delivery_tracked else ""},
-            {"label": "ответили (7д)", "value": str(week_responded)},
-            {"label": "ответы (7д)", "value": f"{week_response_rate:.1f}%", "tone": "ok"},
-        ],
-        "checks": [
-            {"label": "BigData API", "value": "online", "state": "ok"},
-            {"label": "Доставка", "value": f"{week_delivery_rate:.1f}%" if delivery_tracked else "нет данных",
-             "state": "ok" if delivery_tracked else "no_data"},
-            {"label": "Ошибки", "value": str(failed), "state": "warning" if failed else "ok"},
-        ],
-        "issues": issues,
-        "summary": {
-            "today": {"sent": sent, "delivered": delivered, "failed": failed, "responded": responded,
-                      "response_rate": response_rate, "delivery_rate": delivery_rate},
-            "week": {key: value for key, value in week.items() if isinstance(value, (int, float))},
+        issues = [{"tone": "ok", "text": "BigData: NPS получен по 8 паркам"}]
+
+    return park_payload(
+        "nps",
+        "nps",
+        "NPS рассылки",
+        status,
+        "пришло/ответили",
+        rows,
+        {"in": today_sent, "out": today_responded},
+        {"in": week_sent, "out": week_responded},
+        today_failed,
+        issues,
+        checked_at,
+        summary={
+            "today": {
+                "sent": today_sent,
+                "responded": today_responded,
+                "failed": today_failed,
+            },
+            "week": {
+                "sent": week_sent,
+                "responded": week_responded,
+                "failed": week_failed,
+            },
+            "parks": len(rows),
+            "source": "BigData API",
         },
-    }
+    )
 
 
 def fetch_mobile_analytics(service, token: str, period: list[date]):
@@ -1502,7 +1599,7 @@ def build_smsc_payload(
         status = Status.WORKING
         issues = [{"tone": "ok", "text": "Оба SMS-шлюза доступны без отправки SMS"}]
 
-    balance_value = f"{format_plain_number(kz_balance)} {kz_currency}" if kz_online else "—"
+    balance_value = f"{format_plain_number(round(kz_balance))} {kz_currency}" if kz_online else "—"
     return {
         "service_id": "smsc",
         "endpoint": "smsc",
@@ -1541,7 +1638,7 @@ def build_smsc_payload(
         "summary": {
             "kz": {
                 "online": kz_online,
-                "balance": kz_balance,
+                "balance": round(kz_balance) if kz_online else None,
                 "currency": kz_currency,
                 "latency_ms": kz_latency_ms,
             },
@@ -2065,12 +2162,15 @@ def json_env_map(name: str) -> dict[str, str]:
     return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
 
 
-def nps_params(service, date_from, date_to):
-    return {
+def nps_params(service, date_from, date_to, park_id=None):
+    params = {
         "mailing_source": service.config.get("mailing_source", "whatsapp"),
         "date_from": date_from.isoformat(),
         "date_to": date_to.isoformat(),
     }
+    if park_id is not None:
+        params["park_id"] = park_id
+    return params
 
 
 def bigdata_order_url(value: str) -> str:
