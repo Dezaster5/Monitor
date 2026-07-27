@@ -286,7 +286,7 @@ function App() {
               смена каждые 18с
             </div>
           </div>
-          <section className="app-row" style={{ gridTemplateColumns: `repeat(${Math.max(appSelection.shown.length, 1)}, minmax(0, 1fr))` }}>
+          <section className="app-row" style={{ "--app-columns": Math.max(appSelection.shown.length, 1) }}>
             {appSelection.shown.map((service, index) => (
               <AppCard
                 key={service.service_id}
