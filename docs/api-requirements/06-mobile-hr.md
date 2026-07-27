@@ -1,6 +1,6 @@
-# Мобильное приложение HR - требования к API мониторинга
+# HR МП - требования к API мониторинга
 
-**Сервис:** Мобильное приложение HR (`hr_mobile_app`)
+**Сервис:** HR МП (`hr_mobile_app`)
 **Потребитель данных:** IT Monitoring Dashboard
 **Частота опроса:** каждые 5 минут
 
@@ -39,7 +39,7 @@ Accept: application/json
 ```json
 {
   "service": "hr_mobile_app",
-  "name": "Мобильное приложение HR",
+  "name": "HR МП",
   "status": "warning",
   "updated_at": "2026-06-12T14:22:00+05:00",
   "period": {

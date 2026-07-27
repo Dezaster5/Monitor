@@ -387,7 +387,7 @@ def poll_mobile_app() -> dict:
     )
     service = ensure_service(
         "mobile_app",
-        name="Мобильное приложение",
+        name="Avatariya МП",
         endpoint="mobile-app-checks",
         service_type=ServiceType.APP,
         unit="чеков",
@@ -1265,7 +1265,7 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
     return {
         "service_id": "mobile_app",
         "endpoint": "mobile-app-checks",
-        "name": "Мобильное приложение",
+        "name": "Avatariya МП",
         "status": status,
         "type": "app",
         "today": today["successful"],
