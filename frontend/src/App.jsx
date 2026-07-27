@@ -13,6 +13,8 @@ const APP_SLOTS = 4;
 const APP_PROBLEM_SLOTS = 2;
 const APP_HEALTHY_SLOTS = 2;
 const PARK_SLOTS = 4;
+const PARK_PROBLEM_SLOTS = 2;
+const PARK_HEALTHY_SLOTS = 2;
 
 const MONTHS = [
   "января",
@@ -108,19 +110,28 @@ function smartParkRows(service, page) {
   const problemRows = service.rows.filter((row) => latestState(row) !== "ok");
   const healthyRows = service.rows.filter((row) => latestState(row) === "ok");
 
-  if (problemRows.length >= PARK_SLOTS) {
-    return {
-      shown: rotate(problemRows, page, PARK_SLOTS),
-      problemSet: new Set(problemRows),
-      healthyCount: healthyRows.length,
-    };
+  let problemSlots = problemRows.length ? Math.min(PARK_PROBLEM_SLOTS, problemRows.length) : 0;
+  let healthySlots = healthyRows.length ? Math.min(PARK_HEALTHY_SLOTS, healthyRows.length) : 0;
+  let remaining = PARK_SLOTS - problemSlots - healthySlots;
+
+  while (remaining > 0) {
+    const problemRoom = Math.max(0, problemRows.length - problemSlots);
+    const healthyRoom = Math.max(0, healthyRows.length - healthySlots);
+    if (!problemRoom && !healthyRoom) break;
+    if (healthyRoom >= problemRoom && healthyRoom > 0) {
+      healthySlots += 1;
+    } else {
+      problemSlots += 1;
+    }
+    remaining -= 1;
   }
 
-  const need = PARK_SLOTS - problemRows.length;
   return {
-    shown: problemRows.concat(rotate(healthyRows, page, Math.min(need, healthyRows.length))),
+    shown: rotate(problemRows, page, problemSlots).concat(rotate(healthyRows, page, healthySlots)),
     problemSet: new Set(problemRows),
     healthyCount: healthyRows.length,
+    problemSlots,
+    healthySlots,
   };
 }
 
@@ -194,7 +205,8 @@ function useClock() {
 function App() {
   const [dashboard, setDashboard] = useState(null);
   const [error, setError] = useState("");
-  const [parkPage, setParkPage] = useState(0);
+  const [parkRowsPage, setParkRowsPage] = useState(0);
+  const [parkServicePage, setParkServicePage] = useState(0);
   const [appPage, setAppPage] = useState(0);
   const clock = useClock();
 
@@ -215,7 +227,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setParkPage((page) => page + 1), 30000);
+    const timer = window.setInterval(() => setParkRowsPage((page) => page + 1), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setParkServicePage((page) => page + 1), 30000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -229,7 +246,7 @@ function App() {
   const dateLabels = dashboard?.date_labels?.map((date) => date.slice(5).split("-").reverse().join(".")) || [];
   const tables = services.filter((service) => service.type === "park-table");
   const apps = services.filter((service) => service.type === "app");
-  const visibleTables = visibleParkServices(tables, parkPage);
+  const visibleTables = visibleParkServices(tables, parkServicePage);
   const counts = useMemo(() => buildCounts(services), [services]);
   const appSelection = visibleApps(apps, appPage);
   const updatedAt = dashboard?.generated_at ? new Date(dashboard.generated_at) : clock;
@@ -243,7 +260,7 @@ function App() {
         <div className="rowwrap">
           <div className="caption">
             <div className="ct">Парки · бизнес-метрики</div>
-            <div className="cn"><span className="pin">проблемные парки закреплены</span> · QR / NPS и строки сменяются каждые 30с</div>
+            <div className="cn"><span className="pin">2 проблемных + 2 остальных</span> · парки 15с · QR / NPS 30с</div>
           </div>
           <section className="park-row">
             {visibleTables.map((service, index) => (
@@ -251,7 +268,7 @@ function App() {
                 key={service.service_id}
                 service={service}
                 dateLabels={dateLabels}
-                parkPage={parkPage}
+                parkPage={parkRowsPage}
                 delay={index * 60}
               />
             ))}
