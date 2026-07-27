@@ -157,7 +157,8 @@ function visibleApps(apps, page) {
 
 function shortName(name) {
   return name
-    .replace("Мобильное приложение HR", "HR МП")
+    .replace("Мобильное приложение HR", "HR Tech")
+    .replace("HR МП", "HR Tech")
     .replace("Мобильное приложение Касса", "Прил. Касса")
     .replace("Мобильное приложение", "Avatariya МП")
     .replace("Рестораны QR", "QR")

@@ -157,7 +157,7 @@ DASHBOARD_SERVICES = [
     {
         "service_id": "hr_mobile_app",
         "endpoint": "hr-mobile-app",
-        "name": "HR МП",
+        "name": "HR Tech",
         "status": "warning",
         "type": "app",
         "today": 35,
@@ -376,7 +376,7 @@ DASHBOARD_SERVICES = [
 EVENTS = [
     {"lvl": "warning", "svc": "КСО Парк · Almaty Ice World", "txt": "2 кассы ждут повторную синхронизацию"},
     {"lvl": "down", "svc": "Контроль СКУД · Almaty Water World", "txt": "1 турникет offline, входы идут через соседнюю группу"},
-    {"lvl": "warning", "svc": "HR МП", "txt": "6 ошибок входа и регистрации за сегодня"},
+    {"lvl": "warning", "svc": "HR Tech", "txt": "6 ошибок входа и регистрации за сегодня"},
     {"lvl": "warning", "svc": "NPS рассылки", "txt": "2 события BigData находятся в повторной обработке"},
     {"lvl": "warning", "svc": "AvaTracker", "txt": "FaceID и геолокация дали 3 ошибки за день"},
     {"lvl": "warning", "svc": "Web Kassa", "txt": "3 чека в офлайн-очереди ОФД"},
