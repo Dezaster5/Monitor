@@ -410,7 +410,7 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
       <div className="detail-body">
         {reason ? <Reason status={service.status} text={reason} /> : null}
         <div className="park-table-wrap">
-          <table className="park-table">
+          <table className={`park-table ${typeof today === "object" ? "pair-table" : ""}`}>
             <thead>
               <tr>
                 <th>Парк</th>

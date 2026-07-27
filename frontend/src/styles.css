@@ -448,6 +448,99 @@ body{
   .ev{font-size:11px}
 }
 
+/* TVs commonly expose a 1366x640 CSS viewport at 150% system scaling. */
+@media (min-width:1280px) and (max-height:700px){
+  .stage{padding:6px 10px;gap:4px}
+  .head{gap:12px}
+  .logo{width:32px;height:32px;border-radius:8px;font-size:11px}
+  .brand{gap:8px}
+  .brand h1{font-size:18px}
+  .brand .sub{font-size:7px;margin-top:2px}
+  .verdict{padding:3px 9px;gap:8px;border-radius:9px}
+  .ringMeter{width:39px;height:39px}
+  .ringMeter::after{inset:5px}
+  .ringMeter .pct b{font-size:12px}
+  .ringMeter .pct small{font-size:6px}
+  .vtext .big{font-size:14px}
+  .vtext .row{gap:8px;margin-top:2px}
+  .vc{font-size:8px}
+  .vc .d{width:6px;height:6px}
+  .clock{font-size:25px}
+  .datestr{font-size:8px;margin-top:2px}
+  .refreshed{font-size:7px;margin-top:1px}
+  .freshdot{width:5px;height:5px}
+  .strip{padding:3px 8px;gap:8px;border-radius:8px}
+  .strip .lead{font-size:8px}
+  .segs{gap:3px}
+  .chip{height:18px;padding:0 6px;border-radius:5px;font-size:8px}
+  .chip .cd{width:5px;height:5px}
+  .main{grid-template-rows:minmax(0,1.08fr) minmax(0,.92fr);gap:5px}
+  .rowwrap{gap:2px}
+  .caption .ct,.caption .cn{font-size:8px}
+  .caption .ct{letter-spacing:0}
+  .park-row,.app-row{gap:6px}
+  .card{padding:6px;gap:3px;border-radius:8px;border-left-width:3px}
+  .card.detail{padding:6px;gap:3px}
+  .card-head{gap:6px}
+  .head-left{gap:5px}
+  .svc-name{font-size:14px}
+  .tag{font-size:6px;padding:2px 4px;border-radius:4px}
+  .card.app .tag{display:none}
+  .badge{font-size:8px;gap:4px}
+  .badge .bd{width:6px;height:6px}
+  .card.detail .summary{gap:2px}
+  .metric{gap:5px}
+  .metric .big{font-size:29px}
+  .metric .big.pair{font-size:22px}
+  .app .metric .big{font-size:27px}
+  .metric .unit{font-size:8px}
+  .meta-line{font-size:8px;gap:6px}
+  .card.detail .meta-line{gap:3px 8px}
+  .detail-body,.app-body{gap:3px}
+  .reason{padding:3px 6px;border-radius:6px;font-size:8px;gap:5px}
+  .reason .ic{font-size:9px}
+  .park-table{font-size:9px}
+  .park-table.pair-table{font-size:8px}
+  .park-table th,.park-table td{height:17px;padding:1px 2px}
+  .park-table th{font-size:7px}
+  .park-table th:first-child,.park-table td:first-child{width:100px}
+  .park-table.pair-table th:first-child,
+  .park-table.pair-table td:first-child{width:98px}
+  .park-cell{gap:4px}
+  .dot{width:6px;height:6px}
+  .park-issues{min-height:15px;gap:4px}
+  .issue{height:15px;padding:0 5px;border-radius:5px;font-size:7px}
+  .app-metrics{min-height:36px}
+  .stat{padding:3px 6px}
+  .stat .v{font-size:16px}
+  .stat .l{font-size:7px;margin-top:1px}
+  .check{padding:3px 0}
+  .check .label,.state{font-size:8px}
+  .state{gap:4px}
+  .state .d{width:6px;height:6px}
+  .foot{padding-top:3px;font-size:8px}
+  .internet-card{padding:5px;gap:3px}
+  .internet-overview{padding-bottom:3px}
+  .internet-percent .value{font-size:25px}
+  .internet-percent .label{font-size:7px;max-width:48px}
+  .internet-kpis{gap:7px}
+  .internet-kpis b{font-size:10px}
+  .internet-kpis span{font-size:7px}
+  .internet-locations{gap:3px}
+  .internet-location{padding:3px 5px;border-radius:6px}
+  .location-title{font-size:8px}
+  .location-count{font-size:8px}
+  .line-provider,.line-availability{font-size:7px}
+  .line-host,.line-latency{font-size:6px}
+  .internet-card .foot{padding-top:2px;font-size:7px}
+  .ticker{height:27px;min-height:27px;padding-left:10px;gap:10px;border-radius:8px}
+  .ticker .ttag{font-size:8px;gap:6px}
+  .ticker .ttag .sq{width:6px;height:6px}
+  .track{gap:34px}
+  .ev{font-size:9px;gap:6px}
+  .ev .lvl{width:6px;height:6px}
+}
+
 /* Below TV width the dashboard becomes a scrollable operational workspace. */
 @media (max-width:1279px){
   html,body,#root{height:auto;min-height:100%}
