@@ -178,16 +178,26 @@ def db_service_payload(service_id: str | None = None, endpoint_slug: str | None 
 
 
 def latest_snapshots(services: list[MonitoredService]) -> dict[int, ServiceSnapshot]:
-    service_ids = [service.id for service in services]
-    snapshots = (
-        ServiceSnapshot.objects
-        .filter(service_id__in=service_ids)
-        .select_related("service")
-        .order_by("service_id", "-snapshot_at")
-    )
+    """Newest snapshot per service.
+
+    Queried one service at a time so the (service, -snapshot_at) index returns a
+    single row each. Fetching the whole queryset and keeping the first row per
+    service instead walked the entire history - every snapshot ever recorded,
+    with its JSON payloads - which grew past available memory and made gunicorn
+    workers die with WORKER TIMEOUT / SIGKILL, surfacing as 504 on the dashboard.
+    """
     latest = {}
-    for snapshot in snapshots:
-        latest.setdefault(snapshot.service_id, snapshot)
+    for service in services:
+        snapshot = (
+            ServiceSnapshot.objects
+            .filter(service_id=service.id)
+            .order_by("-snapshot_at")
+            .first()
+        )
+        if snapshot:
+            # The caller already holds the service, so avoid a lookup per row.
+            snapshot.service = service
+            latest[service.id] = snapshot
     return latest
 
 

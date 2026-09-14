@@ -85,6 +85,22 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  history-pruner:
+    build:
+      context: ./backend
+    command: ["python", "manage.py", "prune_monitoring_history", "--watch", "--interval", "86400"]
+    environment:
+      DJANGO_DEBUG: "1"
+      DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
+      SQLITE_PATH: "/data/db.sqlite3"
+      HISTORY_RETENTION_DAYS: "${HISTORY_RETENTION_DAYS:-90}"
+    volumes:
+      - backend_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
