@@ -1,5 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { fetchDashboard } from "./api";
+
+/*
+ * The TV layout is drawn on a fixed 1920px-wide stage and scaled to whatever
+ * the display actually reports. TVs and set-top boxes expose wildly different
+ * CSS viewports for the same physical screen (1920, 1366 and 1280 are all
+ * common for one 1080p panel, depending on system scaling), so laying out
+ * against the raw viewport made the dashboard fall into the narrow, scrollable
+ * layout and run off the bottom of the screen. Scaling a fixed stage keeps the
+ * composition identical everywhere and needs no height breakpoints.
+ */
+const DESIGN_WIDTH = 1920;
+const DESIGN_MIN_HEIGHT = 960;
+const DESIGN_MAX_HEIGHT = 1200;
+const DENSITY_TIGHT_HEIGHT = 1075;
+const COMPACT_MAX_WIDTH = 900;
+const COMPACT_MAX_ASPECT = 1.2;
+const CURSOR_IDLE_MS = 5000;
 
 const LABEL = {
   working: "Работает",
@@ -12,9 +29,12 @@ const STATUS_ORDER = { down: 0, warning: 1, no_data: 2, working: 3 };
 const APP_SLOTS = 4;
 const APP_PROBLEM_SLOTS = 2;
 const APP_HEALTHY_SLOTS = 2;
-const PARK_SLOTS = 4;
-const PARK_PROBLEM_SLOTS = 2;
-const PARK_HEALTHY_SLOTS = 2;
+// Park tables page through every park instead of pinning a fixed mix. Eight
+// parks made two pages of four; nine (with Tashkent) now split 5 + 4 rather
+// than repeating a park to pad out a third page.
+const PARK_ROWS_PER_PAGE = 5;
+const LOCATIONS_PER_PAGE = 4;
+const PROBLEM_STATES = new Set(["down", "warn", "warning"]);
 
 const MONTHS = [
   "января",
@@ -106,33 +126,19 @@ function rotate(items, page, size) {
   return Array.from({ length: size }, (_, index) => items[(start + index) % items.length]);
 }
 
-function smartParkRows(service, page) {
-  const problemRows = service.rows.filter((row) => latestState(row) !== "ok");
-  const healthyRows = service.rows.filter((row) => latestState(row) === "ok");
+function pageSlice(items, page, maxPerPage) {
+  if (items.length <= maxPerPage) return { shown: items.slice(), page: 0, pages: 1 };
+  const pages = Math.ceil(items.length / maxPerPage);
+  const size = Math.ceil(items.length / pages);
+  const current = page % pages;
+  return { shown: items.slice(current * size, current * size + size), page: current, pages };
+}
 
-  let problemSlots = problemRows.length ? Math.min(PARK_PROBLEM_SLOTS, problemRows.length) : 0;
-  let healthySlots = healthyRows.length ? Math.min(PARK_HEALTHY_SLOTS, healthyRows.length) : 0;
-  let remaining = PARK_SLOTS - problemSlots - healthySlots;
-
-  while (remaining > 0) {
-    const problemRoom = Math.max(0, problemRows.length - problemSlots);
-    const healthyRoom = Math.max(0, healthyRows.length - healthySlots);
-    if (!problemRoom && !healthyRoom) break;
-    if (healthyRoom >= problemRoom && healthyRoom > 0) {
-      healthySlots += 1;
-    } else {
-      problemSlots += 1;
-    }
-    remaining -= 1;
-  }
-
-  return {
-    shown: rotate(problemRows, page, problemSlots).concat(rotate(healthyRows, page, healthySlots)),
-    problemSet: new Set(problemRows),
-    healthyCount: healthyRows.length,
-    problemSlots,
-    healthySlots,
-  };
+function pagedParkRows(service, page) {
+  const problems = service.rows.filter((row) => PROBLEM_STATES.has(latestState(row)));
+  const rest = service.rows.filter((row) => !PROBLEM_STATES.has(latestState(row)));
+  // Problem parks lead the rotation so they are the first page on screen.
+  return { ...pageSlice(problems.concat(rest), page, PARK_ROWS_PER_PAGE), problemSet: new Set(problems) };
 }
 
 function visibleApps(apps, page) {
@@ -202,6 +208,67 @@ function useClock() {
   return time;
 }
 
+function measureFit() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+
+  // Phones and portrait tablets keep the scrollable workspace layout.
+  if (width < COMPACT_MAX_WIDTH || width / height < COMPACT_MAX_ASPECT) return null;
+
+  // Height of the stage that would exactly fill the screen once scaled to
+  // 1920px wide, clamped so extreme aspect ratios cannot squash the cards.
+  const stageHeight = Math.round(
+    Math.min(DESIGN_MAX_HEIGHT, Math.max(DESIGN_MIN_HEIGHT, (height * DESIGN_WIDTH) / width)),
+  );
+
+  return { height: stageHeight, scale: Math.min(width / DESIGN_WIDTH, height / stageHeight) };
+}
+
+function useStageFit() {
+  const [fit, setFit] = useState(measureFit);
+
+  useEffect(() => {
+    const measure = () => setFit(measureFit());
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("compact", !fit);
+  }, [fit]);
+
+  return fit;
+}
+
+/* Hide the pointer once the screen is left alone, so a forgotten mouse does
+   not park an arrow in the middle of the wall display. */
+function useIdleCursor() {
+  useEffect(() => {
+    let timer = 0;
+
+    const wake = () => {
+      document.documentElement.classList.remove("idle");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => document.documentElement.classList.add("idle"), CURSOR_IDLE_MS);
+    };
+
+    wake();
+    window.addEventListener("mousemove", wake);
+    window.addEventListener("mousedown", wake);
+    window.addEventListener("keydown", wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("mousemove", wake);
+      window.removeEventListener("mousedown", wake);
+      window.removeEventListener("keydown", wake);
+    };
+  }, []);
+}
+
 function App() {
   const [dashboard, setDashboard] = useState(null);
   const [error, setError] = useState("");
@@ -209,6 +276,8 @@ function App() {
   const [parkServicePage, setParkServicePage] = useState(0);
   const [appPage, setAppPage] = useState(0);
   const clock = useClock();
+  const fit = useStageFit();
+  useIdleCursor();
 
   async function loadDashboard() {
     try {
@@ -251,54 +320,69 @@ function App() {
   const appSelection = visibleApps(apps, appPage);
   const updatedAt = dashboard?.generated_at ? new Date(dashboard.generated_at) : clock;
 
+  const stageStyle = fit
+    ? {
+        width: `${DESIGN_WIDTH}px`,
+        height: `${fit.height}px`,
+        transform: `translate(-50%, -50%) scale(${fit.scale})`,
+      }
+    : undefined;
+
   return (
-    <div className="stage">
-      <Header clock={clock} updatedAt={updatedAt} counts={counts} total={services.length} />
-      <ServiceStrip services={services} />
+    <div className="viewport">
+      <div
+        className="stage"
+        style={stageStyle}
+        data-density={fit && fit.height < DENSITY_TIGHT_HEIGHT ? "tight" : "regular"}
+      >
+        <Header clock={clock} updatedAt={updatedAt} counts={counts} total={services.length} />
+        <ServiceStrip services={services} />
 
-      <main className="main">
-        <div className="rowwrap">
-          <div className="caption">
-            <div className="ct">Парки · бизнес-метрики</div>
-            <div className="cn"><span className="pin">2 проблемных + 2 остальных</span> · парки 15с · QR / NPS 30с</div>
-          </div>
-          <section className="park-row">
-            {visibleTables.map((service, index) => (
-              <ParkTableCard
-                key={service.service_id}
-                service={service}
-                dateLabels={dateLabels}
-                parkPage={parkRowsPage}
-                delay={index * 60}
-              />
-            ))}
-          </section>
-        </div>
-
-        <div className="rowwrap">
-          <div className="caption">
-            <div className="ct">Сервисы и интеграции</div>
-            <div className="cn">
-              <span className="pin">{appSelection.problemSlots} проблемных в кадре</span>
-              {" · "}
-              {appSelection.healthySlots} здоровых в кадре
-              {" · "}
-              смена каждые 18с
+        <main className="main">
+          <div className="rowwrap">
+            <div className="caption">
+              <div className="ct">Парки · бизнес-метрики</div>
+              <div className="cn"><span className="pin">проблемные парки первыми</span> · страницы парков 15с · QR / NPS 30с</div>
             </div>
+            <section className="park-row">
+              {visibleTables.map((service, index) => (
+                <ParkTableCard
+                  key={service.service_id}
+                  service={service}
+                  dateLabels={dateLabels}
+                  parkPage={parkRowsPage}
+                  delay={index * 60}
+                />
+              ))}
+            </section>
           </div>
-          <section className="app-row" style={{ "--app-columns": Math.max(appSelection.shown.length, 1) }}>
-            {appSelection.shown.map((service, index) => (
-              <AppCard
-                key={service.service_id}
-                service={service}
-                delay={(visibleTables.length + index) * 60}
-              />
-            ))}
-          </section>
-        </div>
-      </main>
 
-      <Ticker events={events} error={error} />
+          <div className="rowwrap">
+            <div className="caption">
+              <div className="ct">Сервисы и интеграции</div>
+              <div className="cn">
+                <span className="pin">{appSelection.problemSlots} проблемных в кадре</span>
+                {" · "}
+                {appSelection.healthySlots} здоровых в кадре
+                {" · "}
+                смена каждые 18с
+              </div>
+            </div>
+            <section className="app-row" style={{ "--app-columns": Math.max(appSelection.shown.length, 1) }}>
+              {appSelection.shown.map((service, index) => (
+                <AppCard
+                  key={service.service_id}
+                  service={service}
+                  delay={(visibleTables.length + index) * 60}
+                  page={parkRowsPage}
+                />
+              ))}
+            </section>
+          </div>
+        </main>
+
+        <Ticker events={events} error={error} />
+      </div>
     </div>
   );
 }
@@ -382,7 +466,7 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
   const today = serviceToday(service);
   const week = serviceWeek(service);
   const errors = serviceErrors(service);
-  const { shown, problemSet } = smartParkRows(service, parkPage);
+  const { shown, problemSet, page, pages } = pagedParkRows(service, parkPage);
   const reason = service.status !== "working"
     ? service.issues?.find((issue) => issue.tone !== "ok")?.text || "повышенное число ошибок"
     : "";
@@ -413,7 +497,7 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
           <table className={`park-table ${typeof today === "object" ? "pair-table" : ""}`}>
             <thead>
               <tr>
-                <th>Парк</th>
+                <th>Парк{pages > 1 ? <span className="page-pill tnum">{page + 1}/{pages}</span> : null}</th>
                 {dateLabels.map((label) => <th key={label}>{label}</th>)}
               </tr>
             </thead>
@@ -448,9 +532,9 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
   );
 }
 
-function AppCard({ service, delay }) {
+function AppCard({ service, delay, page }) {
   if (service.service_id === "internet_lines" && service.locations?.length) {
-    return <InternetLinesCard service={service} delay={delay} />;
+    return <InternetLinesCard service={service} delay={delay} page={page} />;
   }
 
   const errors = serviceErrors(service);
@@ -499,10 +583,16 @@ function AppCard({ service, delay }) {
   );
 }
 
-function InternetLinesCard({ service, delay }) {
+function InternetLinesCard({ service, delay, page }) {
   const summary = service.summary || {};
   const onlinePercent = Number(summary.online_percent || 0);
   const availability = summary.availability_24h;
+  const totalLocations = summary.total_locations || service.locations.length;
+  // Eight locations no longer fit one card, so they page four at a time on
+  // the park timer, with degraded locations brought to the front.
+  const degraded = service.locations.filter((location) => location.status !== "working");
+  const healthy = service.locations.filter((location) => location.status === "working");
+  const locationPage = pageSlice(degraded.concat(healthy), page || 0, LOCATIONS_PER_PAGE);
 
   return (
     <article className={`card app internet-card ${service.status}`} style={{ animationDelay: `${delay}ms` }}>
@@ -510,7 +600,7 @@ function InternetLinesCard({ service, delay }) {
         <div className="head-left">
           <span className="svc-name" title={service.name}>{service.name}</span>
           <span className={`tag ${service.status === "working" ? "review" : "attn"}`}>
-            {summary.total_locations || service.locations.length} локации
+            {totalLocations} {plural(totalLocations, ["локация", "локации", "локаций"])}
           </span>
         </div>
         <div className="badge"><span className="bd" />{LABEL[service.status]}</div>
@@ -528,7 +618,7 @@ function InternetLinesCard({ service, delay }) {
       </div>
 
       <div className="internet-locations">
-        {service.locations.map((location) => (
+        {locationPage.shown.map((location) => (
           <div key={location.code} className={`internet-location ${location.status}`}>
             <div className="internet-location-head">
               <span className="location-title"><span className="location-dot" />{location.name}</span>
@@ -553,7 +643,10 @@ function InternetLinesCard({ service, delay }) {
       </div>
 
       <div className="foot">
-        <span>Локации: <b>{summary.online_locations}/{summary.total_locations}</b></span>
+        <span>
+          Локации: <b>{summary.online_locations}/{summary.total_locations}</b>
+          {locationPage.pages > 1 ? <span className="page-pill tnum">{locationPage.page + 1}/{locationPage.pages}</span> : null}
+        </span>
         <span className="fresh-small">обновлено <span className="tnum">{service.updated}</span></span>
       </div>
     </article>
