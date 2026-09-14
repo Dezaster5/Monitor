@@ -16,6 +16,7 @@ PARKS = [
     "Karaganda Rock World",
     "Taraz Ice World",
     "Shymkent Ice World",
+    "Tashkent Rock World",
 ]
 
 DASHBOARD_SERVICES = [
