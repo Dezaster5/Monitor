@@ -9,6 +9,7 @@ from django.utils import timezone
 from .external_services import (
     build_bigdata_payload,
     build_bitrix_reviews_payload,
+    build_kso_payload,
     build_mobile_app_payload,
     build_mobile_kassa_payload,
     build_nps_payload,
@@ -219,6 +220,29 @@ class ExternalBusinessPayloadTests(TestCase):
         self.assertEqual(payload["rows"][0]["values"][-1], [16, 8])
         self.assertEqual(payload["summary"]["today"], {"sent": 16, "responded": 8, "failed": 0})
         self.assertNotIn("phone_number", str(payload))
+
+    def test_nps_lists_tashkent_as_ninth_park(self):
+        payload = build_nps_payload({}, self.period, self.checked_at)
+
+        parks = [row["park"] for row in payload["rows"]]
+        self.assertEqual(len(parks), 9)
+        self.assertEqual(parks[-1], "Tashkent Rock World")
+
+    def test_kso_counts_every_order_and_lists_only_parks_with_kiosks(self):
+        stamp = timezone.localtime(self.checked_at).isoformat()
+        orders = [
+            {"park": 5, "status": 1, "c_created": stamp},
+            {"park": 5, "status": 2, "c_created": stamp},
+            {"park": 5000013, "status": 1, "c_created": stamp},
+        ]
+        park_names = {5: "Almaty Rock World", 5000013: "Tashkent Rock World"}
+
+        payload = build_kso_payload(orders, park_names, self.period, self.checked_at)
+
+        self.assertEqual([row["park"] for row in payload["rows"]], ["Almaty Rock World", "Tashkent Rock World"])
+        self.assertEqual(payload["today"], 3)
+        self.assertEqual(payload["errors"], 0)
+        self.assertEqual(payload["status"], Status.WORKING)
 
     def test_smsc_warns_on_low_balance_and_records_read_only_probe(self):
         payload = build_smsc_payload(

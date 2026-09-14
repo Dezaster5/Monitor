@@ -87,6 +87,74 @@ DEFAULT_INTERNET_LINES = [
         "host": "79.143.23.229",
         "sort_order": 41,
     },
+    {
+        "code": "almaty-rw-freedom",
+        "location_code": "almaty-rw",
+        "location_name": "Rock world Almaty",
+        "provider": "Freedom",
+        "host": "128.127.102.154",
+        "sort_order": 50,
+    },
+    {
+        "code": "almaty-rw-smartnet",
+        "location_code": "almaty-rw",
+        "location_name": "Rock world Almaty",
+        "provider": "SmartNet",
+        "host": "151.236.194.194",
+        "sort_order": 51,
+    },
+    {
+        "code": "karaganda-line-1",
+        "location_code": "karaganda",
+        "location_name": "Rock world Karaganda",
+        "provider": "Канал 1",
+        "host": "195.245.99.54",
+        "sort_order": 60,
+    },
+    {
+        "code": "karaganda-line-2",
+        "location_code": "karaganda",
+        "location_name": "Rock world Karaganda",
+        "provider": "Канал 2",
+        "host": "185.217.188.151",
+        "sort_order": 61,
+    },
+    {
+        "code": "shymkent-line-1",
+        "location_code": "shymkent",
+        "location_name": "Winter world Shymkent",
+        "provider": "Канал 1",
+        "host": "91.132.148.130",
+        "sort_order": 70,
+    },
+    {
+        "code": "shymkent-line-2",
+        "location_code": "shymkent",
+        "location_name": "Winter world Shymkent",
+        "provider": "Канал 2",
+        "host": "2.135.236.58",
+        "sort_order": 71,
+    },
+    # Tashkent is reached across the border at ~107 ms, so the default 100 ms
+    # warning threshold would keep both lines permanently in "warning".
+    {
+        "code": "tashkent-isp-1",
+        "location_code": "tashkent",
+        "location_name": "Rock world Tashkent",
+        "provider": "ISP 1",
+        "host": "91.240.13.61",
+        "sort_order": 80,
+        "warning_latency_ms": 200,
+    },
+    {
+        "code": "tashkent-isp-2",
+        "location_code": "tashkent",
+        "location_name": "Rock world Tashkent",
+        "provider": "ISP 2",
+        "host": "94.158.55.109",
+        "sort_order": 81,
+        "warning_latency_ms": 200,
+    },
 ]
 
 PACKET_LOSS_RE = re.compile(r"([\d.]+)%\s+packet loss")
@@ -97,11 +165,11 @@ def seed_default_internet_lines() -> int:
     count = 0
     for item in DEFAULT_INTERNET_LINES:
         defaults = {
-            **item,
             "is_active": True,
             "ping_count": 3,
             "timeout_seconds": 2,
             "warning_latency_ms": 100,
+            **item,
         }
         code = defaults.pop("code")
         InternetLine.objects.get_or_create(code=code, defaults=defaults)

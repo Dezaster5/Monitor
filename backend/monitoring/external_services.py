@@ -68,6 +68,7 @@ NPS_PARK_IDS = {
     "Karaganda Rock World": 10,
     "Taraz Ice World": 5000014,
     "Shymkent Ice World": 2,
+    "Tashkent Rock World": 5000013,
 }
 
 
@@ -253,6 +254,9 @@ def poll_nps() -> dict:
     )
     merged_config = {**default_config, **service.config}
     merged_config["mode"] = default_config["mode"]
+    # Saved ids win for the parks they already list, but parks added to
+    # NPS_PARK_IDS later (Tashkent) still have to reach the stored config.
+    merged_config["park_ids"] = {**NPS_PARK_IDS, **(service.config.get("park_ids") or {})}
     service_updates = []
     for field, value in (
         ("service_type", ServiceType.PARK_TABLE),
@@ -988,7 +992,11 @@ def order_cash_register_id(order):
 
 
 def build_kso_payload(orders, park_names, period, checked_at):
-    metrics = defaultdict(lambda: defaultdict(lambda: {"success": 0, "failed": 0}))
+    # Every order returned by the KSO API is a punched receipt. Production
+    # orders all carry status=1, so the old filter that only counted status=2
+    # reported zero receipts and a false "payments without a fiscal receipt"
+    # warning. Rows are limited to the parks that actually have kiosks.
+    counts = defaultdict(lambda: defaultdict(int))
     for order in orders:
         stamp = parse_timestamp(order.get("c_created") or order.get("time_create"))
         if not stamp:
@@ -997,44 +1005,35 @@ def build_kso_payload(orders, park_names, period, checked_at):
         if day not in period:
             continue
         park_name = park_names.get(order.get("park"), str(order.get("park") or "Неизвестный парк"))
-        if str(order.get("status")) == "2":
-            metrics[park_name][day]["success"] += 1
-        elif str(order.get("status")) == "1":
-            metrics[park_name][day]["failed"] += 1
+        counts[park_name][day] += 1
 
-    observed = set(metrics)
-    names = list(dict.fromkeys(PARKS + sorted(observed - set(PARKS))))
+    observed = set(counts)
+    names = [name for name in PARKS if name in observed] + sorted(observed - set(PARKS))
     rows = []
-    total_failed = 0
     for park_name in names:
-        values = []
-        states = {}
-        details = []
-        for index, day in enumerate(period):
-            cell = metrics[park_name][day]
-            success, failed = cell["success"], cell["failed"]
-            values.append(success)
-            total_failed += failed
-            states[index] = "down" if failed and not success else "warn" if failed else "ok" if success else "no_data"
-            details.append({"date": day.isoformat(), "success": success, "failed": failed})
-        rows.append({"park": park_name, "values": values, "states": states, "details": details})
+        values = [counts[park_name][day] for day in period]
+        rows.append({
+            "park": park_name,
+            "values": values,
+            "states": {index: "ok" if value else "no_data" for index, value in enumerate(values)},
+            "details": [
+                {"date": day.isoformat(), "success": value, "failed": 0}
+                for day, value in zip(period, values)
+            ],
+        })
 
-    today_success = sum(row["values"][-1] for row in rows)
-    week_success = sum(sum(row["values"]) for row in rows)
-    today_failed = sum(metrics[name][period[-1]]["failed"] for name in metrics)
-    if today_failed:
-        status = Status.WARNING
-        issues = [{"tone": "warn", "text": f"{today_failed} оплат без фискального чека сегодня"}]
-    elif not orders:
+    today_total = sum(row["values"][-1] for row in rows)
+    week_total = sum(sum(row["values"]) for row in rows)
+    if not rows:
         status = Status.NO_DATA
         issues = [{"tone": "warn", "text": "Нет KSO-заказов за 7 дней"}]
     else:
         status = Status.WORKING
-        issues = [{"tone": "ok", "text": "KSO-чеки пробиваются"}]
+        issues = [{"tone": "ok", "text": f"КСО пробивают чеки в {len(rows)} парках"}]
     return park_payload(
         "kso_park", "kso-park", "КСО Парк", status, "пробитых чеков", rows,
-        today_success, week_success, today_failed, issues, checked_at,
-        summary={"successful_week": week_success, "failed_week": total_failed, "failed_today": today_failed},
+        today_total, week_total, 0, issues, checked_at,
+        summary={"receipts_today": today_total, "receipts_week": week_total, "parks_with_kso": len(rows)},
     )
 
 
@@ -1133,7 +1132,7 @@ def build_nps_payload(park_metrics: dict, period: list[date], checked_at) -> dic
         issues = [{"tone": "warn", "text": "Нет NPS-рассылок за 7 дней"}]
     else:
         status = Status.WORKING
-        issues = [{"tone": "ok", "text": "BigData: NPS получен по 8 паркам"}]
+        issues = [{"tone": "ok", "text": f"BigData: NPS получен по {len(rows)} паркам"}]
 
     return park_payload(
         "nps",
