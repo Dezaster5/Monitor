@@ -41,6 +41,12 @@ class Severity(models.TextChoices):
     DOWN = "down", "Сбой"
 
 
+class InternetLineState(models.TextChoices):
+    ONLINE = "online", "Online"
+    OFFLINE = "offline", "Offline"
+    UNKNOWN = "unknown", "Не проверено"
+
+
 class Park(models.Model):
     code = models.SlugField("Код парка", max_length=80, unique=True)
     name = models.CharField("Название", max_length=160)
@@ -57,6 +63,96 @@ class Park(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class InternetLine(models.Model):
+    code = models.SlugField("Код линии", max_length=100, unique=True)
+    location_code = models.SlugField("Код локации", max_length=80)
+    location_name = models.CharField("Парк / офис", max_length=160)
+    provider = models.CharField("Провайдер / канал", max_length=160)
+    host = models.GenericIPAddressField("IP-адрес", protocol="both", unpack_ipv4=True)
+    is_active = models.BooleanField("Активна", default=True)
+    sort_order = models.PositiveSmallIntegerField("Порядок", default=100)
+    ping_count = models.PositiveSmallIntegerField("Пакетов за проверку", default=3)
+    timeout_seconds = models.PositiveSmallIntegerField("Таймаут пакета, сек", default=2)
+    warning_latency_ms = models.PositiveSmallIntegerField("Warning при задержке, мс", default=100)
+    last_state = models.CharField(
+        "Последнее состояние",
+        max_length=20,
+        choices=InternetLineState.choices,
+        default=InternetLineState.UNKNOWN,
+    )
+    last_checked_at = models.DateTimeField("Последняя проверка", null=True, blank=True)
+    last_success_at = models.DateTimeField("Последний успешный ping", null=True, blank=True)
+    last_latency_ms = models.DecimalField(
+        "Последняя задержка, мс",
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    last_packet_loss_percent = models.DecimalField(
+        "Последняя потеря пакетов, %",
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    consecutive_failures = models.PositiveIntegerField("Ошибок подряд", default=0)
+    last_error = models.TextField("Последняя ошибка", blank=True)
+    created_at = models.DateTimeField("Создана", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлена", auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "location_name", "provider"]
+        indexes = [
+            models.Index(fields=["location_code", "is_active"], name="mon_line_loc_active_idx"),
+            models.Index(fields=["last_state", "last_checked_at"], name="mon_line_state_check_idx"),
+        ]
+        verbose_name = "Интернет-линия"
+        verbose_name_plural = "Интернет-линии"
+
+    def __str__(self) -> str:
+        return f"{self.location_name} · {self.provider} · {self.host}"
+
+
+class InternetLineProbe(models.Model):
+    line = models.ForeignKey(
+        InternetLine,
+        verbose_name="Интернет-линия",
+        related_name="probes",
+        on_delete=models.CASCADE,
+    )
+    checked_at = models.DateTimeField("Время проверки", default=timezone.now, db_index=True)
+    is_online = models.BooleanField("Online")
+    latency_ms = models.DecimalField(
+        "Средняя задержка, мс",
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    packet_loss_percent = models.DecimalField(
+        "Потеря пакетов, %",
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    error_message = models.TextField("Ошибка", blank=True)
+
+    class Meta:
+        ordering = ["-checked_at"]
+        indexes = [
+            models.Index(fields=["line", "-checked_at"], name="mon_probe_line_check_idx"),
+            models.Index(fields=["is_online", "-checked_at"], name="mon_probe_online_check_idx"),
+        ]
+        verbose_name = "Проверка интернет-линии"
+        verbose_name_plural = "История интернет-линий"
+
+    def __str__(self) -> str:
+        state = "online" if self.is_online else "offline"
+        return f"{self.line} · {self.checked_at:%Y-%m-%d %H:%M} · {state}"
 
 
 class MonitoredService(models.Model):
@@ -110,8 +206,8 @@ class ServiceSnapshot(models.Model):
     class Meta:
         ordering = ["-snapshot_at"]
         indexes = [
-            models.Index(fields=["service", "-snapshot_at"]),
-            models.Index(fields=["business_date", "status"]),
+            models.Index(fields=["service", "-snapshot_at"], name="monitoring__service_065372_idx"),
+            models.Index(fields=["business_date", "status"], name="monitoring__busines_7e6b9c_idx"),
         ]
         verbose_name = "Исторический снимок"
         verbose_name_plural = "История снимков"
@@ -192,8 +288,8 @@ class ServicePollLog(models.Model):
     class Meta:
         ordering = ["-started_at"]
         indexes = [
-            models.Index(fields=["service", "-started_at"]),
-            models.Index(fields=["status", "-started_at"]),
+            models.Index(fields=["service", "-started_at"], name="monitoring__service_7fa6b3_idx"),
+            models.Index(fields=["status", "-started_at"], name="monitoring__status_d9bb7d_idx"),
         ]
         verbose_name = "Лог опроса"
         verbose_name_plural = "Логи опросов"
@@ -247,8 +343,8 @@ class ServiceIncident(models.Model):
     class Meta:
         ordering = ["-last_seen_at"]
         indexes = [
-            models.Index(fields=["service", "status", "-last_seen_at"]),
-            models.Index(fields=["severity", "status"]),
+            models.Index(fields=["service", "status", "-last_seen_at"], name="monitoring__service_23d66d_idx"),
+            models.Index(fields=["severity", "status"], name="monitoring__severit_831bc3_idx"),
         ]
         verbose_name = "Инцидент"
         verbose_name_plural = "Инциденты"
@@ -279,3 +375,54 @@ class StatusRule(models.Model):
 
     def __str__(self) -> str:
         return f"{self.service.name} · {self.name}"
+
+
+class AccessControlServer(models.Model):
+    park = models.ForeignKey(
+        Park,
+        verbose_name="Парк",
+        related_name="access_control_servers",
+        on_delete=models.PROTECT,
+    )
+    base_url = models.URLField(
+        "Адрес СКУД",
+        max_length=300,
+        help_text=(
+            "Адрес сервера без пути, например http://87.255.198.245:8000. "
+            "Опрашиваются /health/ и /stats/passes/."
+        ),
+    )
+    is_active = models.BooleanField("Активен", default=True)
+    timeout_seconds = models.PositiveSmallIntegerField("Таймаут, сек", default=8)
+    last_state = models.CharField(
+        "Последнее состояние",
+        max_length=20,
+        choices=InternetLineState.choices,
+        default=InternetLineState.UNKNOWN,
+    )
+    last_checked_at = models.DateTimeField("Последняя проверка", null=True, blank=True)
+    last_success_at = models.DateTimeField("Последний успешный ответ", null=True, blank=True)
+    last_latency_ms = models.PositiveIntegerField("Ответ /health/, мс", null=True, blank=True)
+    last_error = models.CharField("Причина ошибки", max_length=255, blank=True)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлен", auto_now=True)
+
+    class Meta:
+        ordering = ["park__sort_order", "park__name"]
+        constraints = [
+            models.UniqueConstraint(fields=["park", "base_url"], name="mon_skud_park_url_unique"),
+        ]
+        verbose_name = "Сервер СКУД"
+        verbose_name_plural = "Серверы СКУД"
+
+    def __str__(self) -> str:
+        return f"{self.park.name} · {self.base_url}"
+
+    def save(self, *args, **kwargs):
+        # Accept a pasted endpoint URL too: the poller appends the paths itself.
+        url = self.base_url.strip().rstrip("/")
+        for suffix in ("/health", "/stats/passes"):
+            if url.endswith(suffix):
+                url = url[: -len(suffix)]
+        self.base_url = url
+        super().save(*args, **kwargs)

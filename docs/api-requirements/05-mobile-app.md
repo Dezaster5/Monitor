@@ -1,6 +1,6 @@
-# Мобильное приложение - требования к API мониторинга
+# Avatariya МП - требования к API мониторинга
 
-**Сервис:** Мобильное приложение (`mobile_app`)
+**Сервис:** Avatariya МП (`mobile_app`)
 **Потребитель данных:** IT Monitoring Dashboard
 **Частота опроса:** каждые 5 минут
 
@@ -39,7 +39,7 @@ Accept: application/json
 ```json
 {
   "service": "mobile_app",
-  "name": "Мобильное приложение",
+  "name": "Avatariya МП",
   "status": "working",
   "updated_at": "2026-06-12T14:24:00+05:00",
   "period": {

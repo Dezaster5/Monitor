@@ -7,3 +7,8 @@ frontend/dist/
 *.pyc
 __pycache__/
 .env
+docs/documentations/
+desktop.ini
+check_amplitude.py
+check_qr_properties.py
+checking

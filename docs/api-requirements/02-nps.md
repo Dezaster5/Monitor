@@ -1,159 +1,77 @@
-# NPS-рассылки - требования к API мониторинга
+# NPS-рассылки - интеграция мониторинга
 
 **Сервис:** NPS рассылки (`nps`)
-**Потребитель данных:** IT Monitoring Dashboard
+**Источник:** BigData API
 **Частота опроса:** каждые 5 минут
+**Отображение:** таблица по 8 паркам, по 4 строки с ротацией
 
-## Что нужно отдавать
+## Что отображается
 
-Дашборд показывает:
+- строки - парки;
+- столбцы - последние 7 дней;
+- значение ячейки - `пришло/ответили`;
+- `пришло` берется из `total_sent`;
+- `ответили` берется из `total_responded`;
+- ошибки берутся из `total_failed`.
 
-- сколько NPS-сообщений отправлено за выбранный день;
-- сколько доставлено и сколько людей ответило;
-- среднюю оценку и итоговый NPS Score;
-- ошибки отправки;
-- состояние `BigData API`, очереди отправки и CRM webhooks;
-- динамику за последние 7 дней.
+Карточка NPS занимает один слот с `Рестораны QR`. Карточки переключаются
+каждые 30 секунд.
 
-Формула NPS:
+## Запрос к BigData
 
-```text
-NPS = % промоутеров (9-10) - % критиков (0-6)
-Нейтральные оценки: 7-8
-```
-
-## 1. Основной endpoint
-
-### HTTP-запрос
+Для каждого парка и каждого дня выполняется агрегатный запрос:
 
 ```http
-GET /api/v1/monitoring/nps?date=2026-06-12&days=7
-Authorization: Bearer <api_token>
+GET /api/v1/nps_mailings/statistics/?mailing_source=whatsapp&park_id=5&date_from=2026-07-27&date_to=2026-07-28
+Authorization: Bearer <NPS_API_TOKEN>
 Accept: application/json
 ```
 
-### JSON-представление параметров запроса
+`date_to` является исключающей границей, поэтому для одного дня передается
+следующая календарная дата.
+
+### Ответ источника
 
 ```json
 {
-  "date": "2026-06-12",
-  "days": 7,
-  "include_checks": true
+  "total_sent": 48,
+  "total_delivered": 0,
+  "total_failed": 0,
+  "total_responded": 15,
+  "response_rate": 31.25,
+  "delivery_rate": 0.0
 }
 ```
 
-| Параметр | Тип | Обязательный | Описание |
-|---|---:|---:|---|
-| `date` | `YYYY-MM-DD` | нет | День, который считается "сегодня" в ответе. |
-| `days` | integer | нет | Количество дней истории. Для ТВ-дашборда нужно `7`. |
+Нулевой `total_delivered` не считается ошибкой: текущий источник не ведет
+статистику доставки. Состояние рассчитывается по отправкам, ответам и
+`total_failed`.
 
-### Ответ `200 OK`
+## ID парков
 
-```json
-{
-  "service": "nps",
-  "name": "NPS рассылки",
-  "status": "working",
-  "updated_at": "2026-06-12T14:28:00+05:00",
-  "period": {
-    "date": "2026-06-12",
-    "date_from": "2026-06-06",
-    "date_to": "2026-06-12",
-    "days": 7
-  },
-  "totals": {
-    "sent_today": 180,
-    "sent_last_7_days": 970,
-    "delivered_today": 176,
-    "responses_today": 42,
-    "errors_count": 2,
-    "average_score": 8.6,
-    "nps_score": 64
-  },
-  "checks": {
-    "bigdata_api": {
-      "state": "ok",
-      "latency_ms": 180,
-      "last_success_at": "2026-06-12T14:27:40+05:00"
-    },
-    "send_queue": {
-      "state": "warning",
-      "retry_count": 2,
-      "oldest_retry_at": "2026-06-12T14:05:00+05:00"
-    },
-    "crm_webhooks": {
-      "state": "ok",
-      "last_event_at": "2026-06-12T14:26:10+05:00"
-    }
-  },
-  "days": [
-    { "date": "2026-06-06", "sent": 120, "delivered": 118, "responses": 31, "nps_score": 58, "errors_count": 0 },
-    { "date": "2026-06-07", "sent": 130, "delivered": 127, "responses": 34, "nps_score": 60, "errors_count": 1 },
-    { "date": "2026-06-08", "sent": 145, "delivered": 142, "responses": 38, "nps_score": 62, "errors_count": 0 },
-    { "date": "2026-06-09", "sent": 125, "delivered": 122, "responses": 29, "nps_score": 59, "errors_count": 0 },
-    { "date": "2026-06-10", "sent": 150, "delivered": 147, "responses": 37, "nps_score": 63, "errors_count": 0 },
-    { "date": "2026-06-11", "sent": 120, "delivered": 118, "responses": 30, "nps_score": 61, "errors_count": 0 },
-    { "date": "2026-06-12", "sent": 180, "delivered": 176, "responses": 42, "nps_score": 64, "errors_count": 2 }
-  ],
-  "issues": [
-    {
-      "level": "warning",
-      "message": "2 события BigData находятся в повторной обработке",
-      "created_at": "2026-06-12T14:20:00+05:00"
-    }
-  ]
-}
-```
+| Парк | `park_id` |
+|---|---:|
+| Almaty Rock World | 5 |
+| Almaty Ice World | 6 |
+| Almaty Water World | 5000010 |
+| Almaty Magic Forest | 5000012 |
+| Astana Water World | 4 |
+| Karaganda Rock World | 10 |
+| Taraz Ice World | 5000014 |
+| Shymkent Ice World | 2 |
 
-## 2. Обязательные поля ответа
+## Статусы
 
-| Поле | Тип | Описание |
-|---|---|---|
-| `service` | string | Всегда `nps`. |
-| `status` | string | `working`, `warning`, `down`, `no_data`. |
-| `updated_at` | ISO 8601 | Время актуализации данных. |
-| `totals.sent_today` | integer | Отправлено за `date`. |
-| `totals.sent_last_7_days` | integer | Отправлено за период. |
-| `totals.delivered_today` | integer | Доставлено за `date`. |
-| `totals.responses_today` | integer | Количество полученных оценок. |
-| `totals.errors_count` | integer | Ошибки отправки или обработки за `date`. |
-| `totals.average_score` | number/null | Средняя оценка 0-10. |
-| `totals.nps_score` | integer/null | NPS от `-100` до `100`. |
-| `checks.bigdata_api.state` | string | `ok`, `warning`, `down`. |
-| `checks.send_queue.retry_count` | integer | Сколько событий в повторной обработке. |
-| `days[]` | array | Ровно 7 дневных точек. |
-
-## 3. Правила статусов
-
-| Статус | Когда возвращать |
+| Статус | Условие |
 |---|---|
-| `working` | Отправка, BigData API и webhooks работают штатно. |
-| `warning` | Есть retry, задержка BigData API, частичные ошибки доставки. |
-| `down` | Невозможно получить данные или отправка полностью остановлена. |
-| `no_data` | За выбранный день рассылок не было. |
+| `working` | BigData отвечает, за 7 дней есть рассылки, сегодня нет ошибок. |
+| `warning` | Сегодня `total_failed > 0`. |
+| `down` | BigData API недоступен или вернул некорректный ответ. |
+| `no_data` | API работает, но за 7 дней нет рассылок. |
 
-## 4. Ошибки API
+## Безопасность
 
-```json
-{
-  "error": {
-    "code": "BIGDATA_TIMEOUT",
-    "message": "BigData API did not respond within timeout"
-  }
-}
-```
-
-| HTTP | Когда |
-|---:|---|
-| `400` | Неверный формат даты или параметров. |
-| `401` | Нет или неверный токен. |
-| `500` | Внутренняя ошибка. |
-| `503` | BigData API или связанный источник недоступен. |
-
-## 5. Технические требования
-
-- Формат ответа: JSON UTF-8.
-- Время ответа: до 5 секунд.
-- Не использовать поля с ФИО, должностями или владельцами сервиса.
-- Не возвращать персональные данные клиентов: телефоны, имена, комментарии и т.п.
-- Если отправок не было, возвращать нули и `status: "no_data"`.
+- Токен хранится только в `NPS_API_TOKEN`.
+- В monitoring DB сохраняются только агрегаты по парку и дню.
+- Сырые записи рассылок, телефоны, имена и другие персональные данные не
+  запрашиваются и не сохраняются.

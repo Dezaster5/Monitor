@@ -59,6 +59,17 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": os.environ.get("SQLITE_PATH", BASE_DIR / "db.sqlite3"),
+        "OPTIONS": {
+            # Five processes share this file: gunicorn plus the three pollers.
+            # The default rollback journal locks the whole database for every
+            # write, so the pollers kept dying with "database is locked". WAL
+            # lets readers continue while one writer commits, and IMMEDIATE
+            # transactions take the write lock upfront instead of deadlocking
+            # when a read-then-write transaction tries to upgrade.
+            "timeout": 30,
+            "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+            "transaction_mode": "IMMEDIATE",
+        },
     }
 }
 

@@ -1,5 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { fetchDashboard } from "./api";
+
+/*
+ * The TV layout is drawn on a fixed 1920px-wide stage and scaled to whatever
+ * the display actually reports. TVs and set-top boxes expose wildly different
+ * CSS viewports for the same physical screen (1920, 1366 and 1280 are all
+ * common for one 1080p panel, depending on system scaling), so laying out
+ * against the raw viewport made the dashboard fall into the narrow, scrollable
+ * layout and run off the bottom of the screen. Scaling a fixed stage keeps the
+ * composition identical everywhere and needs no height breakpoints.
+ */
+const DESIGN_WIDTH = 1920;
+const DESIGN_MIN_HEIGHT = 960;
+const DESIGN_MAX_HEIGHT = 1200;
+const DENSITY_TIGHT_HEIGHT = 1075;
+const COMPACT_MAX_WIDTH = 900;
+const COMPACT_MAX_ASPECT = 1.2;
+const CURSOR_IDLE_MS = 5000;
 
 const LABEL = {
   working: "Работает",
@@ -10,7 +27,14 @@ const LABEL = {
 
 const STATUS_ORDER = { down: 0, warning: 1, no_data: 2, working: 3 };
 const APP_SLOTS = 4;
-const PARK_SLOTS = 4;
+const APP_PROBLEM_SLOTS = 2;
+const APP_HEALTHY_SLOTS = 2;
+// Park tables page through every park instead of pinning a fixed mix. Eight
+// parks made two pages of four; nine (with Tashkent) now split 5 + 4 rather
+// than repeating a park to pad out a third page.
+const PARK_ROWS_PER_PAGE = 5;
+const LOCATIONS_PER_PAGE = 4;
+const PROBLEM_STATES = new Set(["down", "warn", "warning"]);
 
 const MONTHS = [
   "января",
@@ -76,7 +100,18 @@ function fmtMetric(value) {
 }
 
 function fmtCell(value) {
-  return isPairCell(value) ? `${fmt(value[0])}/${fmt(value[1])}` : fmt(value);
+  // A park whose server could not be reached has no numbers, not zeros.
+  // Pairs skip the thousands space: "7 191/1 520" does not fit a date column.
+  if (isPairCell(value)) return value[0] == null ? "—" : `${Math.round(value[0])}/${Math.round(value[1])}`;
+  return value == null ? "—" : fmt(value);
+}
+
+// In/out pairs get long quickly (Karaganda passes 7 000 a day), so the table
+// font steps down with the longest value in the whole table rather than letting
+// cells overlap. Using every row keeps the size stable across rotating pages.
+function pairTableFontSize(rows) {
+  const longest = Math.max(0, ...rows.flatMap((row) => row.values.map((value) => fmtCell(value).length)));
+  return longest > 7 ? `${Math.max(10, 13 - (longest - 7))}px` : undefined;
 }
 
 function serviceErrors(service) {
@@ -102,65 +137,68 @@ function rotate(items, page, size) {
   return Array.from({ length: size }, (_, index) => items[(start + index) % items.length]);
 }
 
-function smartParkRows(service, page) {
-  const problemRows = service.rows.filter((row) => latestState(row) !== "ok");
-  const healthyRows = service.rows.filter((row) => latestState(row) === "ok");
+function pageSlice(items, page, maxPerPage) {
+  if (items.length <= maxPerPage) return { shown: items.slice(), page: 0, pages: 1 };
+  const pages = Math.ceil(items.length / maxPerPage);
+  const size = Math.ceil(items.length / pages);
+  const current = page % pages;
+  return { shown: items.slice(current * size, current * size + size), page: current, pages };
+}
 
-  if (problemRows.length >= PARK_SLOTS) {
-    return {
-      shown: rotate(problemRows, page, PARK_SLOTS),
-      problemSet: new Set(problemRows),
-      healthyCount: healthyRows.length,
-    };
-  }
-
-  const need = PARK_SLOTS - problemRows.length;
-  return {
-    shown: problemRows.concat(rotate(healthyRows, page, Math.min(need, healthyRows.length))),
-    problemSet: new Set(problemRows),
-    healthyCount: healthyRows.length,
-  };
+function pagedParkRows(service, page) {
+  const problems = service.rows.filter((row) => PROBLEM_STATES.has(latestState(row)));
+  const rest = service.rows.filter((row) => !PROBLEM_STATES.has(latestState(row)));
+  // Problem parks lead the rotation so they are the first page on screen.
+  return { ...pageSlice(problems.concat(rest), page, PARK_ROWS_PER_PAGE), problemSet: new Set(problems) };
 }
 
 function visibleApps(apps, page) {
-  const pinned = apps.filter((service) => service.status !== "working");
+  const pinned = apps
+    .filter((service) => service.status !== "working")
+    .sort((left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.name.localeCompare(right.name, "ru"));
   const healthy = apps.filter((service) => service.status === "working");
 
-  if (pinned.length >= APP_SLOTS) {
-    return {
-      shown: rotate(pinned, page, APP_SLOTS),
-      pinnedCount: pinned.length,
-      healthyCount: healthy.length,
-      healthyWindow: "",
-    };
+  let problemSlots = pinned.length ? Math.min(APP_PROBLEM_SLOTS, pinned.length) : 0;
+  let healthySlots = healthy.length ? Math.min(APP_HEALTHY_SLOTS, healthy.length) : 0;
+  let remaining = APP_SLOTS - problemSlots - healthySlots;
+
+  while (remaining > 0) {
+    const problemRoom = Math.max(0, pinned.length - problemSlots);
+    const healthyRoom = Math.max(0, healthy.length - healthySlots);
+    if (!problemRoom && !healthyRoom) break;
+    if (healthyRoom >= problemRoom && healthyRoom > 0) {
+      healthySlots += 1;
+    } else {
+      problemSlots += 1;
+    }
+    remaining -= 1;
   }
 
-  const need = APP_SLOTS - pinned.length;
-  const shownHealthy = rotate(healthy, page, Math.min(need, healthy.length));
-  const start = healthy.length > need ? (page * need) % healthy.length : 0;
-  const healthyWindow = describeWindow(start, Math.min(need, healthy.length), healthy.length);
-
   return {
-    shown: pinned.concat(shownHealthy),
+    shown: rotate(pinned, page, problemSlots).concat(rotate(healthy, page, healthySlots)),
     pinnedCount: pinned.length,
     healthyCount: healthy.length,
-    healthyWindow,
+    problemSlots,
+    healthySlots,
   };
 }
 
-function describeWindow(start, size, total) {
-  if (!total || !size) return "0 из 0";
-  if (total <= size) return `1-${total} из ${total}`;
-  const end = start + size;
-  if (end <= total) return `${start + 1}-${end} из ${total}`;
-  return `${start + 1}-${total}, 1-${end % total} из ${total}`;
+function visibleParkServices(tables, page) {
+  const rotatingIds = new Set(["restaurant_qr", "nps"]);
+  const fixed = tables.filter((service) => !rotatingIds.has(service.service_id));
+  const rotating = ["restaurant_qr", "nps"]
+    .map((serviceId) => tables.find((service) => service.service_id === serviceId))
+    .filter(Boolean);
+  const selected = rotating.length ? rotating[page % rotating.length] : null;
+  return selected ? fixed.concat(selected) : fixed;
 }
 
 function shortName(name) {
   return name
-    .replace("Мобильное приложение HR", "Прил. HR")
+    .replace("Мобильное приложение HR", "HR Tech")
+    .replace("HR МП", "HR Tech")
     .replace("Мобильное приложение Касса", "Прил. Касса")
-    .replace("Мобильное приложение", "Прил. Заказы")
+    .replace("Мобильное приложение", "Avatariya МП")
     .replace("Рестораны QR", "QR")
     .replace("Контроль СКУД", "СКУД")
     .replace("NPS рассылки", "NPS")
@@ -181,12 +219,76 @@ function useClock() {
   return time;
 }
 
+function measureFit() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+
+  // Phones and portrait tablets keep the scrollable workspace layout.
+  if (width < COMPACT_MAX_WIDTH || width / height < COMPACT_MAX_ASPECT) return null;
+
+  // Height of the stage that would exactly fill the screen once scaled to
+  // 1920px wide, clamped so extreme aspect ratios cannot squash the cards.
+  const stageHeight = Math.round(
+    Math.min(DESIGN_MAX_HEIGHT, Math.max(DESIGN_MIN_HEIGHT, (height * DESIGN_WIDTH) / width)),
+  );
+
+  return { height: stageHeight, scale: Math.min(width / DESIGN_WIDTH, height / stageHeight) };
+}
+
+function useStageFit() {
+  const [fit, setFit] = useState(measureFit);
+
+  useEffect(() => {
+    const measure = () => setFit(measureFit());
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("compact", !fit);
+  }, [fit]);
+
+  return fit;
+}
+
+/* Hide the pointer once the screen is left alone, so a forgotten mouse does
+   not park an arrow in the middle of the wall display. */
+function useIdleCursor() {
+  useEffect(() => {
+    let timer = 0;
+
+    const wake = () => {
+      document.documentElement.classList.remove("idle");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => document.documentElement.classList.add("idle"), CURSOR_IDLE_MS);
+    };
+
+    wake();
+    window.addEventListener("mousemove", wake);
+    window.addEventListener("mousedown", wake);
+    window.addEventListener("keydown", wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("mousemove", wake);
+      window.removeEventListener("mousedown", wake);
+      window.removeEventListener("keydown", wake);
+    };
+  }, []);
+}
+
 function App() {
   const [dashboard, setDashboard] = useState(null);
   const [error, setError] = useState("");
-  const [parkPage, setParkPage] = useState(0);
+  const [parkRowsPage, setParkRowsPage] = useState(0);
+  const [parkServicePage, setParkServicePage] = useState(0);
   const [appPage, setAppPage] = useState(0);
   const clock = useClock();
+  const fit = useStageFit();
+  useIdleCursor();
 
   async function loadDashboard() {
     try {
@@ -205,7 +307,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setParkPage((page) => page + 1), 30000);
+    const timer = window.setInterval(() => setParkRowsPage((page) => page + 1), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setParkServicePage((page) => page + 1), 30000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -219,58 +326,74 @@ function App() {
   const dateLabels = dashboard?.date_labels?.map((date) => date.slice(5).split("-").reverse().join(".")) || [];
   const tables = services.filter((service) => service.type === "park-table");
   const apps = services.filter((service) => service.type === "app");
+  const visibleTables = visibleParkServices(tables, parkServicePage);
   const counts = useMemo(() => buildCounts(services), [services]);
   const appSelection = visibleApps(apps, appPage);
   const updatedAt = dashboard?.generated_at ? new Date(dashboard.generated_at) : clock;
 
+  const stageStyle = fit
+    ? {
+        width: `${DESIGN_WIDTH}px`,
+        height: `${fit.height}px`,
+        transform: `translate(-50%, -50%) scale(${fit.scale})`,
+      }
+    : undefined;
+
   return (
-    <div className="stage">
-      <Header clock={clock} updatedAt={updatedAt} counts={counts} total={services.length} />
-      <ServiceStrip services={services} />
+    <div className="viewport">
+      <div
+        className="stage"
+        style={stageStyle}
+        data-density={fit && fit.height < DENSITY_TIGHT_HEIGHT ? "tight" : "regular"}
+      >
+        <Header clock={clock} updatedAt={updatedAt} counts={counts} total={services.length} />
+        <ServiceStrip services={services} />
 
-      <main className="main">
-        <div className="rowwrap">
-          <div className="caption">
-            <div className="ct">Парки · бизнес-метрики</div>
-            <div className="cn"><span className="pin">проблемные парки закреплены</span> · остальные листаются каждые 30с</div>
-          </div>
-          <section className="park-row">
-            {tables.map((service, index) => (
-              <ParkTableCard
-                key={service.service_id}
-                service={service}
-                dateLabels={dateLabels}
-                parkPage={parkPage}
-                delay={index * 60}
-              />
-            ))}
-          </section>
-        </div>
-
-        <div className="rowwrap">
-          <div className="caption">
-            <div className="ct">Сервисы и интеграции</div>
-            <div className="cn">
-              <span className="pin">{appSelection.pinnedCount} закреплено</span>
-              {" · "}
-              обзор здоровых {appSelection.healthyWindow}
-              {" · "}
-              смена каждые 18с
+        <main className="main">
+          <div className="rowwrap">
+            <div className="caption">
+              <div className="ct">Парки · бизнес-метрики</div>
+              <div className="cn"><span className="pin">проблемные парки первыми</span> · страницы парков 15с · QR / NPS 30с</div>
             </div>
+            <section className="park-row">
+              {visibleTables.map((service, index) => (
+                <ParkTableCard
+                  key={service.service_id}
+                  service={service}
+                  dateLabels={dateLabels}
+                  parkPage={parkRowsPage}
+                  delay={index * 60}
+                />
+              ))}
+            </section>
           </div>
-          <section className="app-row" style={{ gridTemplateColumns: `repeat(${Math.max(appSelection.shown.length, 1)}, minmax(0, 1fr))` }}>
-            {appSelection.shown.map((service, index) => (
-              <AppCard
-                key={service.service_id}
-                service={service}
-                delay={(tables.length + index) * 60}
-              />
-            ))}
-          </section>
-        </div>
-      </main>
 
-      <Ticker events={events} error={error} />
+          <div className="rowwrap">
+            <div className="caption">
+              <div className="ct">Сервисы и интеграции</div>
+              <div className="cn">
+                <span className="pin">{appSelection.problemSlots} проблемных в кадре</span>
+                {" · "}
+                {appSelection.healthySlots} здоровых в кадре
+                {" · "}
+                смена каждые 18с
+              </div>
+            </div>
+            <section className="app-row" style={{ "--app-columns": Math.max(appSelection.shown.length, 1) }}>
+              {appSelection.shown.map((service, index) => (
+                <AppCard
+                  key={service.service_id}
+                  service={service}
+                  delay={(visibleTables.length + index) * 60}
+                  page={parkRowsPage}
+                />
+              ))}
+            </section>
+          </div>
+        </main>
+
+        <Ticker events={events} error={error} />
+      </div>
     </div>
   );
 }
@@ -354,7 +477,7 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
   const today = serviceToday(service);
   const week = serviceWeek(service);
   const errors = serviceErrors(service);
-  const { shown, problemSet } = smartParkRows(service, parkPage);
+  const { shown, problemSet, page, pages } = pagedParkRows(service, parkPage);
   const reason = service.status !== "working"
     ? service.issues?.find((issue) => issue.tone !== "ok")?.text || "повышенное число ошибок"
     : "";
@@ -382,10 +505,13 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
       <div className="detail-body">
         {reason ? <Reason status={service.status} text={reason} /> : null}
         <div className="park-table-wrap">
-          <table className="park-table">
+          <table
+            className={`park-table ${typeof today === "object" ? "pair-table" : ""}`}
+            style={typeof today === "object" ? { fontSize: pairTableFontSize(service.rows) } : undefined}
+          >
             <thead>
               <tr>
-                <th>Парк</th>
+                <th>Парк{pages > 1 ? <span className="page-pill tnum">{page + 1}/{pages}</span> : null}</th>
                 {dateLabels.map((label) => <th key={label}>{label}</th>)}
               </tr>
             </thead>
@@ -420,7 +546,11 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
   );
 }
 
-function AppCard({ service, delay }) {
+function AppCard({ service, delay, page }) {
+  if (service.service_id === "internet_lines" && service.locations?.length) {
+    return <InternetLinesCard service={service} delay={delay} page={page} />;
+  }
+
   const errors = serviceErrors(service);
   const badCheck = service.checks?.find((check) => check.state !== "ok");
   const reason = service.status !== "working" && badCheck
@@ -465,6 +595,88 @@ function AppCard({ service, delay }) {
       </div>
     </article>
   );
+}
+
+function InternetLinesCard({ service, delay, page }) {
+  const summary = service.summary || {};
+  const onlinePercent = Number(summary.online_percent || 0);
+  const availability = summary.availability_24h;
+  const totalLocations = summary.total_locations || service.locations.length;
+  // Eight locations no longer fit one card, so they page four at a time on
+  // the park timer, with degraded locations brought to the front.
+  const degraded = service.locations.filter((location) => location.status !== "working");
+  const healthy = service.locations.filter((location) => location.status === "working");
+  const locationPage = pageSlice(degraded.concat(healthy), page || 0, LOCATIONS_PER_PAGE);
+
+  return (
+    <article className={`card app internet-card ${service.status}`} style={{ animationDelay: `${delay}ms` }}>
+      <div className="card-head">
+        <div className="head-left">
+          <span className="svc-name" title={service.name}>{service.name}</span>
+          <span className={`tag ${service.status === "working" ? "review" : "attn"}`}>
+            {totalLocations} {plural(totalLocations, ["локация", "локации", "локаций"])}
+          </span>
+        </div>
+        <div className="badge"><span className="bd" />{LABEL[service.status]}</div>
+      </div>
+
+      <div className="internet-overview">
+        <div className="internet-percent">
+          <span className="value tnum">{formatCurrentPercent(onlinePercent)}</span>
+          <span className="label">линий доступно сейчас</span>
+        </div>
+        <div className="internet-kpis">
+          <div><b className="tnum">{summary.online_lines}/{summary.total_lines}</b><span>online</span></div>
+          <div><b className="tnum">{formatAvailability(availability)}</b><span>за 24 часа</span></div>
+        </div>
+      </div>
+
+      <div className="internet-locations">
+        {locationPage.shown.map((location) => (
+          <div key={location.code} className={`internet-location ${location.status}`}>
+            <div className="internet-location-head">
+              <span className="location-title"><span className="location-dot" />{location.name}</span>
+              <span className="location-count tnum">{location.online_lines}/{location.total_lines}</span>
+            </div>
+            <div className="internet-lines-list">
+              {location.lines.map((line) => (
+                <div key={line.code} className={`internet-line ${line.status}`} title={`${line.provider} · ${line.host}`}>
+                  <div className="line-main">
+                    <span className="line-provider">{line.provider}</span>
+                    <span className="line-availability tnum">{formatAvailability(line.availability_24h)}</span>
+                  </div>
+                  <div className="line-meta">
+                    <span className="line-host tnum">{line.host}</span>
+                    <span className="line-latency tnum">{formatLatency(line.latency_ms)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="foot">
+        <span>
+          Локации: <b>{summary.online_locations}/{summary.total_locations}</b>
+          {locationPage.pages > 1 ? <span className="page-pill tnum">{locationPage.page + 1}/{locationPage.pages}</span> : null}
+        </span>
+        <span className="fresh-small">обновлено <span className="tnum">{service.updated}</span></span>
+      </div>
+    </article>
+  );
+}
+
+function formatCurrentPercent(value) {
+  return `${Number(value).toFixed(value % 1 ? 1 : 0)}%`;
+}
+
+function formatAvailability(value) {
+  return value === null || value === undefined ? "—" : `${Number(value).toFixed(2)}%`;
+}
+
+function formatLatency(value) {
+  return value === null || value === undefined ? "нет ping" : `${Number(value).toFixed(1)} мс`;
 }
 
 function Reason({ status, text }) {
