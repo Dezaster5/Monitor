@@ -267,8 +267,11 @@ html.idle,html.idle *{cursor:none}
 .park-table th{color:var(--ink-3);font-size:11px;font-weight:800;text-transform:uppercase}
 .page-pill{display:inline-block;margin-left:6px;padding:1px 5px;border-radius:5px;background:var(--line-soft);color:var(--ink-3);font-size:10px;font-weight:800;letter-spacing:0;vertical-align:1px}
 .park-table.pair-table{font-size:13px}
+/* In/out pairs are the widest cells on the screen; give the date columns the room. */
+.park-table.pair-table th,
+.park-table.pair-table td{padding-left:3px;padding-right:3px}
 .park-table.pair-table th:first-child,
-.park-table.pair-table td:first-child{width:128px}
+.park-table.pair-table td:first-child{width:116px}
 .park-table th:first-child,
 .park-table td:first-child{width:150px;text-align:left}
 .park-cell{display:flex;align-items:center;gap:6px;min-width:0}

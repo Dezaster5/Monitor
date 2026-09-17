@@ -230,11 +230,16 @@ def incident_events() -> list[dict]:
 
 def totals_from_snapshot(service: MonitoredService, snapshot: ServiceSnapshot) -> dict:
     if service.service_id == "access_control" and isinstance(snapshot.today_value, dict):
+        # Polled snapshots wrap the pair as {"value": {"in", "out"}}; mock seeds did not.
+        today = snapshot.today_value.get("value", snapshot.today_value)
+        week = snapshot.week_value.get("value", snapshot.week_value) if isinstance(snapshot.week_value, dict) else {}
+        today = today if isinstance(today, dict) else {}
+        week = week if isinstance(week, dict) else {}
         return {
-            "entries_today": snapshot.today_value.get("in", 0),
-            "exits_today": snapshot.today_value.get("out", 0),
-            "entries_last_7_days": snapshot.week_value.get("in", 0) if isinstance(snapshot.week_value, dict) else 0,
-            "exits_last_7_days": snapshot.week_value.get("out", 0) if isinstance(snapshot.week_value, dict) else 0,
+            "entries_today": today.get("in", 0),
+            "exits_today": today.get("out", 0),
+            "entries_last_7_days": week.get("in", 0),
+            "exits_last_7_days": week.get("out", 0),
             "parks_count": snapshot.parks_count,
             "errors_count": snapshot.errors_count,
         }

@@ -8,7 +8,7 @@ from monitoring.external_services import poll_all_external_services
 
 class Command(BaseCommand):
     help = (
-        "Опрашивает Restaurant QR, KSO, NPS, отзывы Bitrix24, "
+        "Опрашивает Restaurant QR, KSO, СКУД, NPS, отзывы Bitrix24, "
         "BigData, мобильное приложение, мобильную кассу и SMSC."
     )
 

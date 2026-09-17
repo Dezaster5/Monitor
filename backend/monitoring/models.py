@@ -375,3 +375,54 @@ class StatusRule(models.Model):
 
     def __str__(self) -> str:
         return f"{self.service.name} · {self.name}"
+
+
+class AccessControlServer(models.Model):
+    park = models.ForeignKey(
+        Park,
+        verbose_name="Парк",
+        related_name="access_control_servers",
+        on_delete=models.PROTECT,
+    )
+    base_url = models.URLField(
+        "Адрес СКУД",
+        max_length=300,
+        help_text=(
+            "Адрес сервера без пути, например http://87.255.198.245:8000. "
+            "Опрашиваются /health/ и /stats/passes/."
+        ),
+    )
+    is_active = models.BooleanField("Активен", default=True)
+    timeout_seconds = models.PositiveSmallIntegerField("Таймаут, сек", default=8)
+    last_state = models.CharField(
+        "Последнее состояние",
+        max_length=20,
+        choices=InternetLineState.choices,
+        default=InternetLineState.UNKNOWN,
+    )
+    last_checked_at = models.DateTimeField("Последняя проверка", null=True, blank=True)
+    last_success_at = models.DateTimeField("Последний успешный ответ", null=True, blank=True)
+    last_latency_ms = models.PositiveIntegerField("Ответ /health/, мс", null=True, blank=True)
+    last_error = models.CharField("Причина ошибки", max_length=255, blank=True)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлен", auto_now=True)
+
+    class Meta:
+        ordering = ["park__sort_order", "park__name"]
+        constraints = [
+            models.UniqueConstraint(fields=["park", "base_url"], name="mon_skud_park_url_unique"),
+        ]
+        verbose_name = "Сервер СКУД"
+        verbose_name_plural = "Серверы СКУД"
+
+    def __str__(self) -> str:
+        return f"{self.park.name} · {self.base_url}"
+
+    def save(self, *args, **kwargs):
+        # Accept a pasted endpoint URL too: the poller appends the paths itself.
+        url = self.base_url.strip().rstrip("/")
+        for suffix in ("/health", "/stats/passes"):
+            if url.endswith(suffix):
+                url = url[: -len(suffix)]
+        self.base_url = url
+        super().save(*args, **kwargs)

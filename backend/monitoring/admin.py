@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.utils import timezone
 
 from .models import (
+    AccessControlServer,
     ComponentCheck,
     IncidentStatus,
     InternetLine,
@@ -125,6 +126,47 @@ class InternetLineProbeAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(AccessControlServer)
+class AccessControlServerAdmin(admin.ModelAdmin):
+    list_display = (
+        "park",
+        "base_url",
+        "last_state",
+        "last_error",
+        "last_latency_ms",
+        "last_checked_at",
+        "is_active",
+    )
+    list_filter = ("last_state", "is_active", "park")
+    search_fields = ("park__name", "base_url", "last_error")
+    list_editable = ("is_active",)
+    list_select_related = ("park",)
+    readonly_fields = (
+        "last_state",
+        "last_error",
+        "last_latency_ms",
+        "last_checked_at",
+        "last_success_at",
+        "created_at",
+        "updated_at",
+    )
+    fieldsets = (
+        ("Сервер", {
+            "fields": ("park", "base_url", "is_active", "timeout_seconds"),
+            "description": (
+                "Опрос раз в 5 минут: /health/, затем /stats/passes/ за 7 дней. "
+                "Новый сервер появится в карточке «Контроль СКУД» после ближайшего опроса."
+            ),
+        }),
+        ("Последняя проверка", {
+            "fields": ("last_state", "last_error", "last_latency_ms", "last_checked_at", "last_success_at")
+        }),
+        ("Служебное", {
+            "fields": ("created_at", "updated_at")
+        }),
+    )
 
 
 @admin.register(MonitoredService)
