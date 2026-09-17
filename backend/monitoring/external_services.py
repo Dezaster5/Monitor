@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import math
 import os
@@ -17,9 +18,11 @@ from django.utils import timezone
 
 from .mock_data import PARKS
 from .models import (
+    AccessControlServer,
     CheckState,
     ComponentCheck,
     IncidentStatus,
+    InternetLineState,
     MonitoredService,
     Park,
     ParkMetric,
@@ -34,6 +37,8 @@ from .models import (
 
 
 REMOVED_SERVICE_IDS = ("green_api", "sip_telephony")
+ACCESS_CONTROL_HEALTH_PATH = "/health/"
+ACCESS_CONTROL_STATS_PATH = "/stats/passes/"
 AMPLITUDE_DEFAULT_URL = "https://amplitude.com/api/2"
 KSO_DEFAULT_URL = "https://api.avatariya.com/api/v1/order/"
 NPS_DEFAULT_URL = "https://api.avatariya.com/api/v1/nps_mailings/statistics/"
@@ -59,6 +64,10 @@ BITRIX_ORGANIZATION_PARKS = {
     "56242282148": "Taraz Ice World",
 }
 BITRIX_YANDEX_ORGANIZATIONS = {"46605966532", "56242282148"}
+# Parks that bill in Uzbek soms. Their amounts must never be added to the
+# tenge totals: Tashkent alone was 88% of the sum shown with a tenge sign.
+UZS_PARKS = {"Tashkent Rock World"}
+CURRENCY_SUFFIX = {"KZT": "₸", "UZS": "сум"}
 NPS_PARK_IDS = {
     "Almaty Rock World": 5,
     "Almaty Ice World": 6,
@@ -92,6 +101,7 @@ def poll_all_external_services() -> list[dict]:
     return [
         poll_restaurant_qr(),
         poll_kso_park(),
+        poll_access_control(),
         poll_nps(),
         poll_gis_reviews(),
         poll_bigdata(),
@@ -232,6 +242,189 @@ def poll_kso_park() -> dict:
 
     persist_poll(service, payload, started_at, elapsed_ms(started_clock), http_status, request_params, error)
     return payload
+
+
+def poll_access_control() -> dict:
+    started_at = timezone.now()
+    service = ensure_service(
+        "access_control",
+        name="Контроль СКУД",
+        endpoint="access-control",
+        service_type=ServiceType.PARK_TABLE,
+        unit="вход/выход",
+        source_url="",
+        config={
+            "mode": "skud_api",
+            "health_path": ACCESS_CONTROL_HEALTH_PATH,
+            "stats_path": ACCESS_CONTROL_STATS_PATH,
+            "period_days": 7,
+        },
+    )
+    started_clock = monotonic()
+    period = date_period(started_at, int(service.config.get("period_days", 7)))
+    servers = list(
+        AccessControlServer.objects.filter(is_active=True)
+        .select_related("park")
+        .order_by("park__sort_order", "park__name")
+    )
+    results = []
+    if servers:
+        with ThreadPoolExecutor(max_workers=min(8, len(servers))) as executor:
+            results = list(executor.map(lambda server: check_access_control_server(server, period), servers))
+
+    for server, result in zip(servers, results):
+        server.last_checked_at = started_at
+        server.last_latency_ms = result["latency_ms"]
+        server.last_state = InternetLineState.ONLINE if result["ok"] else InternetLineState.OFFLINE
+        server.last_error = "" if result["ok"] else result["reason"][:255]
+        fields = ["last_checked_at", "last_latency_ms", "last_state", "last_error", "updated_at"]
+        if result["ok"]:
+            server.last_success_at = started_at
+            fields.append("last_success_at")
+        server.save(update_fields=fields)
+
+    payload = build_access_control_payload(results, period, started_at)
+    request_params = {
+        "period_from": period[0].isoformat(),
+        "period_to": period[-1].isoformat(),
+        "servers": [
+            {"park": item["park"], "url": item["url"], "ok": item["ok"], "reason": item["reason"]}
+            for item in results
+        ],
+    }
+    persist_poll(service, payload, started_at, elapsed_ms(started_clock), None, request_params, None)
+    return payload
+
+
+def check_access_control_server(server, period) -> dict:
+    """Health check, then 7 days of passes, for one park's СКУД server.
+
+    Runs in a worker thread, so it must not touch the database; the park is
+    preloaded with select_related.
+    """
+    base = server.base_url.rstrip("/")
+    timeout = server.timeout_seconds
+    result = {"park": server.park.name, "url": base, "ok": False, "reason": "", "latency_ms": None, "days": {}}
+    path = ACCESS_CONTROL_HEALTH_PATH
+    started = monotonic()
+    try:
+        health = access_control_get_json(f"{base}{path}", timeout)
+        result["latency_ms"] = elapsed_ms(started)
+        if not isinstance(health, dict) or str(health.get("status", "")).lower() != "ok":
+            result["reason"] = f"{path} ответил без status ok"
+            return result
+        path = ACCESS_CONTROL_STATS_PATH
+        query = urlencode({"period_from": period[0].isoformat(), "period_to": period[-1].isoformat()})
+        stats = access_control_get_json(f"{base}{path}?{query}", timeout)
+    except (OSError, ValueError) as exc:
+        result["reason"] = access_control_failure_reason(exc, path, timeout)
+        return result
+
+    days = stats.get("days") if isinstance(stats, dict) else None
+    if not isinstance(days, list):
+        result["reason"] = f"{ACCESS_CONTROL_STATS_PATH} вернул неожиданный ответ"
+        return result
+    for item in days:
+        if isinstance(item, dict) and item.get("date"):
+            result["days"][str(item["date"])[:10]] = [number(item.get("entries")), number(item.get("exits"))]
+    result["ok"] = True
+    return result
+
+
+def access_control_get_json(url, timeout):
+    request = Request(url, headers={"Accept": "application/json"})
+    with urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def access_control_failure_reason(exc, path, timeout) -> str:
+    """A short, plain reason shown on the TV card and in the admin."""
+    if isinstance(exc, HTTPError):
+        return f"{path} ответил HTTP {exc.code}"
+    cause = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(cause, TimeoutError) or "timed out" in str(cause):
+        return f"Таймаут {path} ({timeout} с)"
+    if isinstance(cause, ConnectionRefusedError):
+        return f"Не достучаться до {path}: порт закрыт"
+    if isinstance(cause, ConnectionResetError):
+        return f"Не достучаться до {path}: соединение сброшено"
+    if isinstance(cause, OSError) and cause.errno in {errno.EHOSTUNREACH, errno.ENETUNREACH}:
+        return f"Не достучаться до {path}: нет маршрута до сервера"
+    if isinstance(exc, ValueError):
+        return f"{path} вернул не JSON"
+    return f"Не достучаться до {path}"
+
+
+def build_access_control_payload(results, period, checked_at):
+    parks = {}
+    for result in results:
+        park = parks.setdefault(result["park"], {"reachable": 0, "reasons": [], "days": defaultdict(lambda: [0, 0])})
+        if result["ok"]:
+            park["reachable"] += 1
+            for day, (entries, exits) in result["days"].items():
+                park["days"][day][0] += entries
+                park["days"][day][1] += exits
+        else:
+            park["reasons"].append(result["reason"])
+
+    rows = []
+    for name, park in parks.items():
+        values = []
+        states = {}
+        for index, day in enumerate(period):
+            if not park["reachable"]:
+                # No numbers at all beats a misleading 0/0 for a silent server.
+                values.append([None, None])
+                states[index] = "no_data"
+                continue
+            pair = list(park["days"].get(day.isoformat(), [0, 0]))
+            values.append(pair)
+            states[index] = "ok" if any(pair) else "no_data"
+        if park["reasons"]:
+            states[len(period) - 1] = "down"
+        rows.append({"park": name, "values": values, "states": states})
+
+    def totals(indexes):
+        entries = exits = 0
+        for row in rows:
+            for index in indexes:
+                entries += row["values"][index][0] or 0
+                exits += row["values"][index][1] or 0
+        return {"in": entries, "out": exits}
+
+    failed = [(name, park["reasons"]) for name, park in parks.items() if park["reasons"]]
+    unreachable = [name for name, park in parks.items() if not park["reachable"]]
+    if not results:
+        status = Status.NO_DATA
+        issues = [{"tone": "warn", "text": "Серверы СКУД не добавлены в админке"}]
+    elif len(unreachable) == len(parks):
+        status = Status.DOWN
+        issues = [{"tone": "down", "text": f"{name}: {'; '.join(reasons)}"} for name, reasons in failed]
+    elif failed:
+        status = Status.WARNING
+        issues = [{"tone": "down", "text": f"{name}: {'; '.join(reasons)}"} for name, reasons in failed]
+    else:
+        status = Status.WORKING
+        issues = [{"tone": "ok", "text": f"СКУД отвечает в {len(parks)} парках"}]
+
+    return park_payload(
+        "access_control", "access-control", "Контроль СКУД", status, "вход/выход", rows,
+        totals([len(period) - 1]), totals(range(len(period))), len(failed), issues, checked_at,
+        summary={
+            "servers_total": len(results),
+            "servers_online": sum(1 for item in results if item["ok"]),
+            "servers": [
+                {
+                    "park": item["park"],
+                    "url": item["url"],
+                    "ok": item["ok"],
+                    "reason": item["reason"],
+                    "latency_ms": item["latency_ms"],
+                }
+                for item in results
+            ],
+        },
+    )
 
 
 def poll_nps() -> dict:
@@ -437,6 +630,7 @@ def poll_mobile_app() -> dict:
     period = date_period(started_at, int(service.config.get("period_days", 7)))
     analytics = {}
     orders = []
+    park_names = {}
     component_errors = {}
     http_status = None
     pages_read = 0
@@ -461,6 +655,7 @@ def poll_mobile_app() -> dict:
             timeout=service.timeout_seconds,
             max_pages=int(service.config.get("max_pages", 40)),
         )
+        park_names = fetch_park_names(orders_url, orders_token, orders, timeout=service.timeout_seconds)
     except ExternalPollError as exc:
         component_errors["fiscalization"] = exc
 
@@ -482,6 +677,7 @@ def poll_mobile_app() -> dict:
             analytics,
             started_at,
             component_errors,
+            park_names=park_names,
         )
         error = None
 
@@ -872,16 +1068,21 @@ def fetch_recent_kso_orders(service, token: str, period_from):
         timeout=service.timeout_seconds,
         max_pages=int(service.config.get("max_pages", 40)),
     )
+    park_names = fetch_park_names(service.source_url, token, orders, timeout=service.timeout_seconds)
+    return orders, park_names, status, pages_read
+
+
+def fetch_park_names(source_url, token, orders, *, timeout) -> dict:
     park_ids = sorted({row.get("park") for row in orders if row.get("park") is not None})
     park_names = {}
     for park_id in park_ids:
-        park, status = request_json(
-            f"{service.source_url.rsplit('/order/', 1)[0]}/park/{park_id}/",
+        park, _ = request_json(
+            f"{source_url.rsplit('/order/', 1)[0]}/park/{park_id}/",
             bearer_token=token,
-            timeout=service.timeout_seconds,
+            timeout=timeout,
         )
         park_names[park_id] = canonical_park_name(str(park.get("park_name") or park_id))
-    return orders, park_names, status, pages_read
+    return park_names
 
 
 def fetch_recent_orders(source_url, token, source, period_from, *, timeout, max_pages):
@@ -1318,8 +1519,16 @@ def build_bigdata_payload(
     }
 
 
-def build_mobile_app_payload(orders, period, analytics, checked_at, component_errors):
-    metrics = defaultdict(lambda: {"successful": 0, "failed": 0, "amount": 0.0})
+def build_mobile_app_payload(orders, period, analytics, checked_at, component_errors, park_names=None):
+    # Every order the API returns for source=mobile_app is a punched receipt.
+    # As with KSO, production orders carry status=1, so counting only status=2
+    # showed zero receipts and a false "payments without a fiscal receipt"
+    # warning. All orders in the period are counted now.
+    #
+    # Amounts are tracked per currency: Tashkent bills in soms, and adding them
+    # to the tenge parks produced a total where 88% of the "tenge" was soms.
+    park_names = park_names or {}
+    metrics = defaultdict(lambda: defaultdict(lambda: {"receipts": 0, "amount": 0.0}))
     for order in orders:
         stamp = parse_timestamp(order.get("c_created") or order.get("time_create"))
         if not stamp:
@@ -1327,19 +1536,23 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
         day = timezone.localtime(stamp).date()
         if day not in period:
             continue
-        status_value = str(order.get("status"))
-        if status_value == "2":
-            metrics[day]["successful"] += 1
-            metrics[day]["amount"] += decimal_number(order.get("fact_sum")) or 0
-        elif status_value == "1":
-            metrics[day]["failed"] += 1
+        cell = metrics[day][park_currency(park_names.get(order.get("park"), ""))]
+        cell["receipts"] += 1
+        cell["amount"] += decimal_number(order.get("fact_sum")) or 0
 
-    today = metrics[period[-1]]
-    successful_week = sum(metrics[day]["successful"] for day in period)
-    failed_week = sum(metrics[day]["failed"] for day in period)
-    amount_week = sum(metrics[day]["amount"] for day in period)
-    average_today = today["amount"] / today["successful"] if today["successful"] else 0
-    error_count = today["failed"] + len(component_errors)
+    def totals(days, currency):
+        return (
+            sum(metrics[day][currency]["receipts"] for day in days),
+            sum(metrics[day][currency]["amount"] for day in days),
+        )
+
+    kzt_today_count, kzt_today_amount = totals([period[-1]], "KZT")
+    uzs_today_count, uzs_today_amount = totals([period[-1]], "UZS")
+    kzt_week_count, kzt_week_amount = totals(period, "KZT")
+    uzs_week_count, uzs_week_amount = totals(period, "UZS")
+    receipts_today = kzt_today_count + uzs_today_count
+    receipts_week = kzt_week_count + uzs_week_count
+    average_today = kzt_today_amount / kzt_today_count if kzt_today_count else 0
 
     if component_errors:
         status = Status.WARNING
@@ -1348,36 +1561,36 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
             for key in component_errors
         )
         issues = [{"tone": "warn", "text": f"Недоступен компонент: {failed_names}"}]
-    elif today["failed"]:
-        status = Status.WARNING
-        issues = [{"tone": "warn", "text": f"{today['failed']} оплат без фискального чека сегодня"}]
     else:
         status = Status.WORKING
         issues = [{"tone": "ok", "text": "Mobile API и фискализация работают"}]
 
     analytics_online = "mobile_api" not in component_errors
     fiscal_online = "fiscalization" not in component_errors
-    total_today = today["successful"] + today["failed"]
+
+    stats = [money_stat("сумма KZ", kzt_today_amount, tone="ok")]
+    if uzs_week_count:
+        stats.append(money_stat("сумма UZ", uzs_today_amount, "UZS"))
+    else:
+        stats.append(money_stat("средний чек", average_today))
+    stats.append({
+        "label": "награды сегодня",
+        "value": str(analytics.get("claimed_today", 0)) if analytics_online else "—",
+    })
+
     return {
         "service_id": "mobile_app",
         "endpoint": "mobile-app-checks",
         "name": "Avatariya МП",
         "status": status,
         "type": "app",
-        "today": today["successful"],
+        "today": receipts_today,
         "unit": "чеков",
-        "week": successful_week,
+        "week": receipts_week,
         "metaLabel": "за 7 дней",
-        "errors": error_count,
+        "errors": len(component_errors),
         "updated": timezone.localtime(checked_at).strftime("%H:%M"),
-        "stats": [
-            {"label": "сумма сегодня", "value": format_money(today["amount"]), "tone": "ok"},
-            {"label": "средний чек", "value": format_money(average_today)},
-            {
-                "label": "награды сегодня",
-                "value": str(analytics.get("claimed_today", 0)) if analytics_online else "—",
-            },
-        ],
+        "stats": stats,
         "checks": [
             {
                 "label": "Mobile API",
@@ -1386,8 +1599,8 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
             },
             {
                 "label": "Фискализация",
-                "value": f"{today['successful']}/{total_today}" if fiscal_online else "offline",
-                "state": "warning" if today["failed"] else "ok" if fiscal_online else "down",
+                "value": f"{receipts_today} сегодня" if fiscal_online else "offline",
+                "state": "ok" if fiscal_online else "down",
             },
             {
                 "label": "Активные парки",
@@ -1398,20 +1611,24 @@ def build_mobile_app_payload(orders, period, analytics, checked_at, component_er
         "issues": issues,
         "summary": {
             "fiscalization": {
-                "successful_today": today["successful"],
-                "failed_today": today["failed"],
-                "successful_week": successful_week,
-                "failed_week": failed_week,
-                "amount_today": round(today["amount"], 2),
-                "amount_week": round(amount_week, 2),
+                "receipts_today": receipts_today,
+                "receipts_week": receipts_week,
+                "amount_today": {"KZT": round(kzt_today_amount, 2), "UZS": round(uzs_today_amount, 2)},
+                "amount_week": {"KZT": round(kzt_week_amount, 2), "UZS": round(uzs_week_amount, 2)},
+                "receipts_by_currency": {
+                    "KZT": {"today": kzt_today_count, "week": kzt_week_count},
+                    "UZS": {"today": uzs_today_count, "week": uzs_week_count},
+                },
             },
             "achievements": analytics,
             "daily": [
                 {
                     "date": day.isoformat(),
-                    "successful": metrics[day]["successful"],
-                    "failed": metrics[day]["failed"],
-                    "amount": round(metrics[day]["amount"], 2),
+                    "receipts": metrics[day]["KZT"]["receipts"] + metrics[day]["UZS"]["receipts"],
+                    "amount": {
+                        "KZT": round(metrics[day]["KZT"]["amount"], 2),
+                        "UZS": round(metrics[day]["UZS"]["amount"], 2),
+                    },
                 }
                 for day in period
             ],
@@ -1504,15 +1721,12 @@ def build_mobile_kassa_payload(
         "errors": error_count,
         "updated": timezone.localtime(checked_at).strftime("%H:%M"),
         "stats": [
-            {
-                "label": "сумма сегодня",
-                "value": format_money(today["amount"]) if bigdata_online else "—",
-                "tone": "ok" if today["amount"] else "",
-            },
-            {
-                "label": "средний чек",
-                "value": format_money(average_today) if bigdata_online else "—",
-            },
+            money_stat("сумма сегодня", today["amount"], tone="ok" if today["amount"] else "")
+            if bigdata_online
+            else {"label": "сумма сегодня, ₸", "value": "—"},
+            money_stat("средний чек", average_today)
+            if bigdata_online
+            else {"label": "средний чек, ₸", "value": "—"},
             {
                 "label": "фискализация",
                 "value": f"{today['successful']}/{total_today}" if bigdata_online else "—",
@@ -1612,7 +1826,11 @@ def build_smsc_payload(
         "errors": len(component_errors),
         "updated": timezone.localtime(checked_at).strftime("%H:%M"),
         "stats": [
-            {"label": "баланс KZ", "value": balance_value, "tone": "warn" if low_balance_warning else "ok"},
+            {
+                "label": f"баланс KZ, {kz_currency}" if kz_online else "баланс KZ",
+                "value": format_plain_number(round(kz_balance)) if kz_online else "—",
+                "tone": "warn" if low_balance_warning else "ok",
+            },
             {"label": "latency KZ", "value": f"{kz_latency_ms} мс" if kz_online else "offline"},
             {"label": "latency UZ", "value": f"{uz_latency_ms} мс" if uz_online else "offline"},
         ],
@@ -1972,9 +2190,7 @@ def persist_poll(service, payload, started_at, duration_ms, http_status, request
         else:
             service.last_error_at = started_at
         service.save(update_fields=["status", "last_poll_at", "last_success_at", "last_error_at", "updated_at"])
-        retention_before = started_at - timedelta(days=int(service.thresholds.get("retention_days", 30)))
-        ServiceSnapshot.objects.filter(service=service, snapshot_at__lt=retention_before).delete()
-        ServicePollLog.objects.filter(service=service, started_at__lt=retention_before).delete()
+        # Old snapshots and logs are removed by prune_monitoring_history.
 
 
 def create_child_metrics(snapshot, payload):
@@ -2330,8 +2546,24 @@ def human_duration(seconds) -> str:
     return f"{round(seconds / 3600, 1)} ч"
 
 
-def format_money(value) -> str:
-    return f"{round(float(value or 0)):,} ₸".replace(",", " ")
+def money_stat(label: str, value, currency: str = "KZT", **extra) -> dict:
+    """Stat tile for an amount.
+
+    The tile is about 118px wide in design space, so values like
+    "250 000 сум" were cut off with an ellipsis. The currency goes into the
+    label instead, leaving the tile to show the number alone.
+    """
+    suffix = CURRENCY_SUFFIX.get(currency, currency)
+    return {"label": f"{label}, {suffix}", "value": format_plain_number(round(float(value or 0))), **extra}
+
+
+def format_money(value, currency: str = "KZT") -> str:
+    suffix = CURRENCY_SUFFIX.get(currency, currency)
+    return f"{round(float(value or 0)):,} {suffix}".replace(",", " ")
+
+
+def park_currency(park_name: str) -> str:
+    return "UZS" if park_name in UZS_PARKS else "KZT"
 
 
 def format_plain_number(value) -> str:
