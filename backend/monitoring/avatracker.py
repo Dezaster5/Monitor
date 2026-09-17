@@ -109,9 +109,7 @@ def poll_avatracker() -> dict:
         create_component_checks(snapshot, payload)
         sync_incident(service, snapshot, poll_log, payload, error_code, error_message)
         update_service_state(service, payload, started_at)
-        retention_before = started_at - timedelta(days=int(service.thresholds.get("retention_days", 30)))
-        ServiceSnapshot.objects.filter(service=service, snapshot_at__lt=retention_before).delete()
-        ServicePollLog.objects.filter(service=service, started_at__lt=retention_before).delete()
+        # Old snapshots and logs are removed by prune_monitoring_history.
 
     return payload
 

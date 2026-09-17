@@ -15,28 +15,57 @@ from monitoring.models import (
     ServiceSnapshot,
 )
 
-DEFAULT_DAYS = 90
+DEFAULT_HISTORY_DAYS = 14
+DEFAULT_INCIDENT_DAYS = 90
 DEFAULT_BATCH = 2000
+AUTO_VACUUM_INCREMENTAL = 2
+
+
+def env_days(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
 
 
 class Command(BaseCommand):
     help = (
-        "Удаляет историю мониторинга старше указанного срока. "
-        "Метрики по паркам и проверки компонентов удаляются каскадом вместе со снимками."
+        "Удаляет историю мониторинга старше срока хранения. Метрики по паркам и "
+        "проверки компонентов удаляются каскадом вместе со снимками. Это единственное "
+        "место, где чистится история: поллеры сами ничего не удаляют."
     )
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--days",
             type=int,
-            default=int(os.environ.get("HISTORY_RETENTION_DAYS", DEFAULT_DAYS)),
-            help=f"Сколько дней истории оставить (по умолчанию {DEFAULT_DAYS}).",
+            default=env_days("HISTORY_RETENTION_DAYS", DEFAULT_HISTORY_DAYS),
+            help=(
+                "Сколько дней хранить снимки, логи опросов и проверки линий "
+                f"(HISTORY_RETENTION_DAYS, по умолчанию {DEFAULT_HISTORY_DAYS})."
+            ),
+        )
+        parser.add_argument(
+            "--incident-days",
+            type=int,
+            default=env_days("INCIDENT_RETENTION_DAYS", DEFAULT_INCIDENT_DAYS),
+            help=(
+                "Сколько дней хранить закрытые инциденты "
+                f"(INCIDENT_RETENTION_DAYS, по умолчанию {DEFAULT_INCIDENT_DAYS})."
+            ),
         )
         parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH, help="Размер пачки удаления.")
         parser.add_argument("--dry-run", action="store_true", help="Только показать, сколько будет удалено.")
-        parser.add_argument("--vacuum", action="store_true", help="Выполнить VACUUM после очистки.")
+        parser.add_argument(
+            "--vacuum",
+            action="store_true",
+            help=(
+                "Разовый полный VACUUM: сжимает файл и включает incremental auto_vacuum, "
+                "после чего место возвращается автоматически. Блокирует базу на время работы."
+            ),
+        )
         parser.add_argument("--watch", action="store_true", help="Повторять очистку постоянно.")
-        parser.add_argument("--interval", type=int, default=86400, help="Интервал между очистками, сек.")
+        parser.add_argument("--interval", type=int, default=3600, help="Интервал между очистками, сек.")
 
     def handle(self, *args, **options):
         interval = max(300, options["interval"])
@@ -54,30 +83,36 @@ class Command(BaseCommand):
             time.sleep(max(1, interval - elapsed))
 
     def prune(self, options):
+        now = timezone.now()
         days = max(1, options["days"])
-        cutoff = timezone.now() - timedelta(days=days)
+        incident_days = max(1, options["incident_days"])
+        history_cutoff = now - timedelta(days=days)
+        incident_cutoff = now - timedelta(days=incident_days)
         dry_run = options["dry_run"]
         batch_size = max(100, options["batch_size"])
 
         prefix = "[dry-run] " if dry_run else ""
-        self.stdout.write(f"{prefix}Очистка истории старше {days} дн. (до {cutoff:%Y-%m-%d %H:%M})")
+        self.stdout.write(
+            f"{prefix}Очистка: история старше {days} дн. (до {history_cutoff:%Y-%m-%d %H:%M}), "
+            f"закрытые инциденты старше {incident_days} дн."
+        )
 
         removed = 0
         removed += self.prune_queryset(
-            ServiceSnapshot.objects.filter(snapshot_at__lt=cutoff).exclude(pk__in=self.protected_snapshots()),
+            ServiceSnapshot.objects.filter(snapshot_at__lt=history_cutoff).exclude(pk__in=self.protected_snapshots()),
             "снимки",
             batch_size,
             dry_run,
         )
         removed += self.prune_queryset(
-            ServicePollLog.objects.filter(started_at__lt=cutoff), "логи опросов", batch_size, dry_run
+            ServicePollLog.objects.filter(started_at__lt=history_cutoff), "логи опросов", batch_size, dry_run
         )
         removed += self.prune_queryset(
-            InternetLineProbe.objects.filter(checked_at__lt=cutoff), "проверки линий", batch_size, dry_run
+            InternetLineProbe.objects.filter(checked_at__lt=history_cutoff), "проверки линий", batch_size, dry_run
         )
         removed += self.prune_queryset(
             ServiceIncident.objects.filter(
-                last_seen_at__lt=cutoff,
+                last_seen_at__lt=incident_cutoff,
                 status__in=[IncidentStatus.RESOLVED, IncidentStatus.IGNORED],
             ),
             "закрытые инциденты",
@@ -87,11 +122,12 @@ class Command(BaseCommand):
 
         self.stdout.write(f"{prefix}Итого записей: {removed:,}".replace(",", " "))
 
-        if options["vacuum"] and not dry_run and removed:
-            self.stdout.write("VACUUM...")
-            with connection.cursor() as cursor:
-                cursor.execute("VACUUM")
-            self.stdout.write("VACUUM завершён")
+        if dry_run:
+            return
+        if options["vacuum"]:
+            self.full_vacuum()
+        elif removed:
+            self.reclaim_free_pages()
 
     def protected_snapshots(self) -> list[int]:
         """Newest snapshot of every service, kept regardless of age.
@@ -137,3 +173,26 @@ class Command(BaseCommand):
 
         self.stdout.write(f"  {label}: удалено {removed:,}".replace(",", " "))
         return removed
+
+    def reclaim_free_pages(self):
+        # Deleted rows only mark pages free; without this the file never
+        # shrinks. Works once the database is in incremental auto_vacuum mode,
+        # which the one-off --vacuum run switches on.
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA auto_vacuum")
+            if cursor.fetchone()[0] != AUTO_VACUUM_INCREMENTAL:
+                return
+            cursor.execute("PRAGMA freelist_count")
+            free_pages = cursor.fetchone()[0]
+            cursor.execute("PRAGMA incremental_vacuum")
+            cursor.fetchall()
+        self.stdout.write(f"  возвращено страниц файла: {free_pages:,}".replace(",", " "))
+
+    def full_vacuum(self):
+        self.stdout.write("VACUUM (база заблокирована на время работы)...")
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            cursor.execute("VACUUM")
+            cursor.execute("PRAGMA auto_vacuum")
+            mode = cursor.fetchone()[0]
+        self.stdout.write(f"VACUUM завершён, auto_vacuum={mode}")
