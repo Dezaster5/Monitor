@@ -88,12 +88,13 @@ services:
   history-pruner:
     build:
       context: ./backend
-    command: ["python", "manage.py", "prune_monitoring_history", "--watch", "--interval", "86400"]
+    command: ["python", "manage.py", "prune_monitoring_history", "--watch", "--interval", "3600"]
     environment:
       DJANGO_DEBUG: "1"
       DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
       SQLITE_PATH: "/data/db.sqlite3"
-      HISTORY_RETENTION_DAYS: "${HISTORY_RETENTION_DAYS:-90}"
+      HISTORY_RETENTION_DAYS: "${HISTORY_RETENTION_DAYS:-14}"
+      INCIDENT_RETENTION_DAYS: "${INCIDENT_RETENTION_DAYS:-90}"
     volumes:
       - backend_data:/data
     depends_on:

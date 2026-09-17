@@ -278,12 +278,7 @@ def poll_internet_lines() -> dict:
         create_component_checks(snapshot, payload)
         sync_incidents(service, snapshot, poll_log, payload)
         update_service_state(service, payload, started_at)
-
-        retention_days = int(service.thresholds.get("retention_days", 30))
-        retention_before = started_at - timedelta(days=retention_days)
-        InternetLineProbe.objects.filter(checked_at__lt=retention_before).delete()
-        ServiceSnapshot.objects.filter(service=service, snapshot_at__lt=retention_before).delete()
-        ServicePollLog.objects.filter(service=service, started_at__lt=retention_before).delete()
+        # Old probes, snapshots and logs are removed by prune_monitoring_history.
 
     return payload
 
