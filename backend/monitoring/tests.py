@@ -1,12 +1,16 @@
 from datetime import timedelta
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
+from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
 
 from .external_services import (
+    access_control_failure_reason,
+    build_access_control_payload,
     build_bigdata_payload,
     build_bitrix_reviews_payload,
     build_kso_payload,
@@ -22,7 +26,17 @@ from .external_services import (
     smsc_uz_send_url,
 )
 from .internet_lines import build_internet_lines_payload
-from .models import InternetLine, InternetLineProbe, InternetLineState, Status
+from .models import (
+    InternetLine,
+    InternetLineProbe,
+    InternetLineState,
+    MonitoredService,
+    PollStatus,
+    ServicePollLog,
+    ServiceSnapshot,
+    ServiceType,
+    Status,
+)
 
 
 class InternetLinesPayloadTests(TestCase):
@@ -166,11 +180,35 @@ class ExternalBusinessPayloadTests(TestCase):
             {},
         )
 
-        self.assertEqual(payload["status"], Status.WARNING)
-        self.assertEqual(payload["today"], 2)
-        self.assertEqual(payload["summary"]["fiscalization"]["amount_today"], 2000)
+        # status=1 orders are real receipts too, so all three count and nothing warns.
+        self.assertEqual(payload["status"], Status.WORKING)
+        self.assertEqual(payload["today"], 3)
+        self.assertEqual(payload["errors"], 0)
+        self.assertEqual(payload["summary"]["fiscalization"]["amount_today"]["KZT"], 2500)
         self.assertNotIn("guest_phone", str(payload))
         self.assertNotIn("+77000000000", str(payload))
+
+    def test_mobile_app_keeps_som_amounts_out_of_the_tenge_total(self):
+        stamp = timezone.localtime(self.checked_at).isoformat()
+        orders = [
+            {"park": 5, "status": 1, "fact_sum": "1000", "c_created": stamp},
+            {"park": 5000013, "status": 1, "fact_sum": "250000", "c_created": stamp},
+        ]
+
+        payload = build_mobile_app_payload(
+            orders,
+            self.period,
+            {},
+            self.checked_at,
+            {},
+            park_names={5: "Almaty Rock World", 5000013: "Tashkent Rock World"},
+        )
+
+        fiscalization = payload["summary"]["fiscalization"]
+        self.assertEqual(payload["today"], 2)
+        self.assertEqual(fiscalization["amount_today"], {"KZT": 1000, "UZS": 250000})
+        self.assertEqual(payload["stats"][0], {"label": "сумма KZ, ₸", "value": "1 000", "tone": "ok"})
+        self.assertEqual(payload["stats"][1], {"label": "сумма UZ, сум", "value": "250 000"})
 
     def test_mobile_kassa_combines_payment_health_and_filtered_orders_without_pii(self):
         today_stamp = self.checked_at.isoformat()
@@ -257,7 +295,7 @@ class ExternalBusinessPayloadTests(TestCase):
 
         self.assertEqual(payload["status"], Status.WARNING)
         self.assertEqual(payload["today"], 2)
-        self.assertEqual(payload["stats"][0]["value"], "4 501 KZT")
+        self.assertEqual(payload["stats"][0], {"label": "баланс KZ, KZT", "value": "4 501", "tone": "warn"})
         self.assertEqual(payload["summary"]["kz"]["balance"], 4501)
         self.assertFalse(payload["summary"]["uz"]["sms_sent"])
         self.assertEqual(payload["summary"]["uz"]["probe_method"], "GET")
@@ -310,3 +348,108 @@ class ExternalBusinessPayloadTests(TestCase):
 
         self.assertEqual(status, 405)
         self.assertEqual(captured, {"method": "GET", "body": None})
+
+
+class HistoryPruningTests(TestCase):
+    def setUp(self):
+        self.now = timezone.now()
+
+    def create_service(self, service_id):
+        return MonitoredService.objects.create(
+            service_id=service_id,
+            name=service_id,
+            endpoint_slug=service_id,
+            service_type=ServiceType.APP,
+        )
+
+    def create_snapshot(self, service, days_ago):
+        stamp = self.now - timedelta(days=days_ago)
+        return ServiceSnapshot.objects.create(
+            service=service,
+            business_date=stamp.date(),
+            snapshot_at=stamp,
+            status=Status.WORKING,
+        )
+
+    def test_prunes_old_history_but_keeps_each_services_newest_snapshot(self):
+        active = self.create_service("active")
+        silent = self.create_service("silent")
+        self.create_snapshot(active, 20)
+        recent_snapshot = self.create_snapshot(active, 1)
+        # A service that stopped being polled keeps its last known state.
+        silent_snapshot = self.create_snapshot(silent, 40)
+        ServicePollLog.objects.create(
+            service=active, status=PollStatus.SUCCESS, started_at=self.now - timedelta(days=20)
+        )
+        recent_log = ServicePollLog.objects.create(
+            service=active, status=PollStatus.SUCCESS, started_at=self.now - timedelta(days=1)
+        )
+        line = InternetLine.objects.create(
+            code="probe-line", location_code="office", location_name="Office", provider="ISP", host="192.0.2.1"
+        )
+        InternetLineProbe.objects.create(line=line, checked_at=self.now - timedelta(days=15), is_online=True)
+        recent_probe = InternetLineProbe.objects.create(
+            line=line, checked_at=self.now - timedelta(hours=1), is_online=True
+        )
+
+        call_command("prune_monitoring_history", days=14, incident_days=90, stdout=StringIO())
+
+        self.assertEqual(
+            set(ServiceSnapshot.objects.values_list("pk", flat=True)),
+            {recent_snapshot.pk, silent_snapshot.pk},
+        )
+        self.assertEqual(list(ServicePollLog.objects.values_list("pk", flat=True)), [recent_log.pk])
+        self.assertEqual(list(InternetLineProbe.objects.values_list("pk", flat=True)), [recent_probe.pk])
+
+
+class AccessControlPayloadTests(TestCase):
+    def setUp(self):
+        self.checked_at = timezone.now()
+        self.period = [
+            timezone.localdate(self.checked_at) - timedelta(days=index)
+            for index in reversed(range(7))
+        ]
+
+    def test_unreachable_park_shows_a_short_reason_and_no_fake_zeros(self):
+        today = self.period[-1].isoformat()
+        results = [
+            {
+                "park": "Almaty Ice World", "url": "http://a:8000", "ok": True,
+                "reason": "", "latency_ms": 5, "days": {today: [97, 35]},
+            },
+            {
+                "park": "Karaganda Rock World", "url": "http://b:8000", "ok": False,
+                "reason": "Таймаут /health/ (8 с)", "latency_ms": None, "days": {},
+            },
+        ]
+
+        payload = build_access_control_payload(results, self.period, self.checked_at)
+
+        self.assertEqual(payload["status"], Status.WARNING)
+        self.assertEqual(payload["today"], {"in": 97, "out": 35})
+        self.assertEqual(payload["errors"], 1)
+        karaganda = payload["rows"][1]
+        self.assertEqual(karaganda["values"][-1], [None, None])
+        self.assertEqual(karaganda["states"][6], "down")
+        self.assertIn(
+            "Karaganda Rock World: Таймаут /health/ (8 с)",
+            [issue["text"] for issue in payload["issues"]],
+        )
+
+    def test_failure_reasons_are_short_and_specific(self):
+        self.assertEqual(
+            access_control_failure_reason(TimeoutError("timed out"), "/health/", 8),
+            "Таймаут /health/ (8 с)",
+        )
+        self.assertEqual(
+            access_control_failure_reason(URLError(ConnectionRefusedError(111, "refused")), "/health/", 8),
+            "Не достучаться до /health/: порт закрыт",
+        )
+        self.assertEqual(
+            access_control_failure_reason(URLError(OSError(113, "No route to host")), "/health/", 8),
+            "Не достучаться до /health/: нет маршрута до сервера",
+        )
+        self.assertEqual(
+            access_control_failure_reason(HTTPError("http://x", 404, "Not Found", {}, None), "/stats/passes/", 8),
+            "/stats/passes/ ответил HTTP 404",
+        )
