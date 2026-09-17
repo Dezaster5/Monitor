@@ -100,7 +100,18 @@ function fmtMetric(value) {
 }
 
 function fmtCell(value) {
-  return isPairCell(value) ? `${fmt(value[0])}/${fmt(value[1])}` : fmt(value);
+  // A park whose server could not be reached has no numbers, not zeros.
+  // Pairs skip the thousands space: "7 191/1 520" does not fit a date column.
+  if (isPairCell(value)) return value[0] == null ? "—" : `${Math.round(value[0])}/${Math.round(value[1])}`;
+  return value == null ? "—" : fmt(value);
+}
+
+// In/out pairs get long quickly (Karaganda passes 7 000 a day), so the table
+// font steps down with the longest value in the whole table rather than letting
+// cells overlap. Using every row keeps the size stable across rotating pages.
+function pairTableFontSize(rows) {
+  const longest = Math.max(0, ...rows.flatMap((row) => row.values.map((value) => fmtCell(value).length)));
+  return longest > 7 ? `${Math.max(10, 13 - (longest - 7))}px` : undefined;
 }
 
 function serviceErrors(service) {
@@ -494,7 +505,10 @@ function ParkTableCard({ service, dateLabels, parkPage, delay }) {
       <div className="detail-body">
         {reason ? <Reason status={service.status} text={reason} /> : null}
         <div className="park-table-wrap">
-          <table className={`park-table ${typeof today === "object" ? "pair-table" : ""}`}>
+          <table
+            className={`park-table ${typeof today === "object" ? "pair-table" : ""}`}
+            style={typeof today === "object" ? { fontSize: pairTableFontSize(service.rows) } : undefined}
+          >
             <thead>
               <tr>
                 <th>Парк{pages > 1 ? <span className="page-pill tnum">{page + 1}/{pages}</span> : null}</th>
