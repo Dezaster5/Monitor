@@ -619,6 +619,18 @@ html.compact .ticker{min-height:42px}
   html.compact .card.app{min-height:280px}
 }
 
+/* Login screen sits outside the scaled stage, so it uses plain px. */
+.login-screen{position:fixed;inset:0;display:grid;place-items:center;padding:24px}
+.login-card{width:min(380px,100%);display:grid;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:28px}
+.login-card .brand{margin-bottom:6px}
+.login-card label{display:grid;gap:6px;font-size:13px;font-weight:700;color:var(--ink-2)}
+.login-card input{height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:16px;color:var(--ink);background:#fff}
+.login-card input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+.login-card button{height:46px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:inherit;font-size:15px;font-weight:800;cursor:pointer}
+.login-card button:disabled{opacity:.55;cursor:default}
+.login-error{padding:8px 10px;border-radius:8px;background:var(--down-soft);color:var(--down);font-size:13px;font-weight:700}
+.login-note{font-size:14px;color:var(--ink-3)}
+
 @media(prefers-reduced-motion:reduce){
   *{animation:none!important}
 }

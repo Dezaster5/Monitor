@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { fetchDashboard } from "./api";
+import { AuthRequiredError, fetchDashboard, fetchSession, login } from "./api";
 
 /*
  * The TV layout is drawn on a fixed 1920px-wide stage and scaled to whatever
@@ -62,7 +62,7 @@ const WEEKDAYS = [
 ];
 
 const pad2 = (value) => String(value).padStart(2, "0");
-const fmt = (value) => Math.round(value).toLocaleString("ru-RU");
+const fmt = (value) => value == null ? "—" : Math.round(value).toLocaleString("ru-RU");
 const isPairCell = (value) => Array.isArray(value);
 
 function totalCells(values) {
@@ -286,6 +286,7 @@ function App() {
   const [parkRowsPage, setParkRowsPage] = useState(0);
   const [parkServicePage, setParkServicePage] = useState(0);
   const [appPage, setAppPage] = useState(0);
+  const [auth, setAuth] = useState("checking");
   const clock = useClock();
   const fit = useStageFit();
   useIdleCursor();
@@ -296,15 +297,26 @@ function App() {
       setDashboard(payload);
       setError("");
     } catch (requestError) {
+      if (requestError instanceof AuthRequiredError) {
+        setAuth("anon");
+        return;
+      }
       setError(requestError.message);
     }
   }
 
   useEffect(() => {
+    fetchSession()
+      .then((session) => setAuth(session.authenticated ? "authed" : "anon"))
+      .catch(() => setAuth("anon"));
+  }, []);
+
+  useEffect(() => {
+    if (auth !== "authed") return undefined;
     loadDashboard();
     const timer = window.setInterval(loadDashboard, 45000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [auth]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setParkRowsPage((page) => page + 1), 15000);
@@ -338,6 +350,10 @@ function App() {
         transform: `translate(-50%, -50%) scale(${fit.scale})`,
       }
     : undefined;
+
+  if (auth !== "authed") {
+    return <LoginScreen checking={auth === "checking"} onLoggedIn={() => setAuth("authed")} />;
+  }
 
   return (
     <div className="viewport">
@@ -394,6 +410,57 @@ function App() {
 
         <Ticker events={events} error={error} />
       </div>
+    </div>
+  );
+}
+
+function LoginScreen({ checking, onLoggedIn }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await login(username, password);
+      onLoggedIn();
+    } catch (loginError) {
+      setError(loginError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login-screen">
+      <form className="login-card" onSubmit={submit}>
+        <div className="brand">
+          <div className="logo">IT</div>
+          <div>
+            <h1>IT Monitoring</h1>
+            <div className="sub">AVATARIYA · Operations</div>
+          </div>
+        </div>
+        {checking ? (
+          <p className="login-note">Проверка входа…</p>
+        ) : (
+          <>
+            <label>
+              Логин
+              <input autoFocus autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
+            </label>
+            <label>
+              Пароль
+              <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            </label>
+            {error ? <div className="login-error">{error}</div> : null}
+            <button type="submit" disabled={busy || !username || !password}>{busy ? "Вход…" : "Войти"}</button>
+          </>
+        )}
+      </form>
     </div>
   );
 }
@@ -568,7 +635,7 @@ function AppCard({ service, delay, page }) {
       </div>
       <div className="summary">
         <div className="metric"><span className="big tnum">{fmt(service.today)}</span><span className="unit">{service.unit}</span></div>
-        <div className="meta-line"><span>{service.metaLabel || "7 дней"}: <b className="tnum">{fmt(service.week)}</b></span></div>
+        <div className="meta-line"><span>{service.metaLabel || "7 дней"}: <b className="tnum">{fmt(service.secondaryValue ?? service.week)}</b></span></div>
       </div>
       <div className="app-body">
         {reason ? <Reason status={service.status} text={reason} /> : null}

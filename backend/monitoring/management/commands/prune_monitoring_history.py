@@ -2,6 +2,7 @@ import os
 import time
 from datetime import timedelta
 
+from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection
 from django.utils import timezone
@@ -118,6 +119,9 @@ class Command(BaseCommand):
             "закрытые инциденты",
             batch_size,
             dry_run,
+        )
+        removed += self.prune_queryset(
+            Session.objects.filter(expire_date__lt=now), "истёкшие сессии входа", batch_size, dry_run
         )
 
         self.stdout.write(f"{prefix}Итого записей: {removed:,}".replace(",", " "))
