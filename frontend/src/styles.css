@@ -73,8 +73,8 @@ html.idle, html.idle * { cursor: none; }
 .pname { font-size: 48px; font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pnum { font-size: 64px; font-weight: 500; letter-spacing: -0.02em; white-space: nowrap; flex: none; }
 .pnum.long { font-size: 48px; }
-.punit { font-size: 28px; line-height: 1.1; color: var(--t2); max-width: 200px; flex: none; }
-.psecondary { display: block; margin-top: 5px; font-size: 19px; color: var(--t3); }
+.punit { font-size: 24px; line-height: 1.1; color: var(--t2); max-width: 220px; flex: none; }
+.psecondary { display: block; margin-top: 4px; font-size: 18px; color: var(--t3); white-space: nowrap; }
 .psub { display: flex; align-items: center; gap: 14px; height: 36px; margin-top: -10px; flex: none; }
 .new { font-size: 22px; font-weight: 600; padding: 3px 10px; border-radius: 8px; background: var(--t1); color: var(--bg); flex: none; }
 .because { font-size: 30px; color: var(--down-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -86,7 +86,7 @@ html.idle, html.idle * { cursor: none; }
 .tb.tr .tc { height: calc(100% - 4px); line-height: 1; display: flex; align-items: center; justify-content: flex-end; }
 .tb-wrap.rows-many .tc.today { font-size: 32px; }
 .tb-wrap.rows-many .park { font-size: 26px; }
-.tb-wrap.pair { --today: 168px; --park: 258px; }
+.tb-wrap.pair { --today: 168px; }
 .pair .thd { font-size: 20px; }
 .tb {
   display: grid; grid-template-columns: var(--park, 324px) repeat(var(--hist, 6), minmax(0, 1fr)) var(--today);
@@ -100,10 +100,9 @@ html.idle, html.idle * { cursor: none; }
   font-size: 40px; height: calc(100% - 2px); line-height: 1; display: flex; align-items: center; justify-content: flex-end;
   color: var(--t1); font-weight: 500; padding: 0 14px;
 }
-.pair .tc { font-size: 17px; padding: 0 2px; }
+.pair .tc { font-size: 20px; padding: 0 2px; }
 .pair .tc.today { font-size: 30px; padding: 0 8px; }
 .pair .tc.today.long { font-size: 21px; }
-.tb.tr .tc.stacked { flex-direction: column; align-items: flex-end; justify-content: center; gap: 1px; font-size: 15px; }
 .tc.warn { color: var(--warn-ink); background: var(--warn-bg); }
 .tc.down { color: var(--down-ink); background: var(--down-cell); }
 .tc.empty { color: var(--t3); }
@@ -112,19 +111,17 @@ html.idle, html.idle * { cursor: none; }
 .app-body { display: flex; flex-direction: column; gap: 28px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 /* много проверок (линии по локациям): плитки ниже, строки плотнее, чтобы не наезжать на проблемы */
 .app-body.many { gap: 16px; }
-.app-body.many .tiles { flex: none; }
-.app-body.many .tile { padding: 12px 24px; }
-.app-body.many .tv.big { font-size: 56px; }
 .app-body.many .ck { flex: 1 1 0; min-height: 44px; font-size: 30px; }
-.tiles { display: grid; gap: 14px; flex: 1 1 auto; max-height: 260px; }
-.tile { background: var(--bg); border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; }
+/* плитки во всех карточках одной высоты, подпись в одну строку */
+.tiles { display: grid; gap: 14px; flex: none; height: 156px; }
+.tile { background: var(--bg); border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; }
 .th-light .pn.down .tile { background: #ffffff; box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.18); }
 .tv { font-size: 52px; line-height: 1.1; font-weight: 500; white-space: nowrap; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; }
 .tv.big { font-size: 72px; }
 .tv.long { font-size: 44px; }
 .tv.warn { color: var(--warn-ink); }
 .tv.down { color: var(--down-ink); }
-.tl { font-size: 30px; line-height: 1.15; color: var(--t2); }
+.tl { font-size: 22px; line-height: 1.15; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .checks { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .checks-h { font-size: 26px; color: var(--t3); height: 40px; flex: none; }
 .ck { flex: 1 1 0; min-height: 52px; max-height: 108px; display: flex; align-items: center; gap: 18px; font-size: 36px; border-top: 1px solid var(--line); }
@@ -215,3 +212,11 @@ html.idle .ctl { opacity: 0; pointer-events: none; }
   .login-native button { margin-top: 8px; font-weight: 600; }
   .login-native button:disabled { opacity: 0.55; }
 }
+
+/* список проверок: одна колонка или две (больше 6 проверок) */
+.ck-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.ck-list.two { display: grid; grid-auto-flow: column; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+.ck-list.two .ck { min-height: 0; max-height: none; font-size: 26px; gap: 12px; }
+/* в две колонки число перед названием, иначе непонятно, к какой локации оно относится */
+.ck-list.two .ckv { order: 1; margin-left: 0; min-width: 2.4em; }
+.ck-list.two .ckl { order: 2; }

@@ -86,9 +86,10 @@ export function normalize(s) {
       park: r.park,
       cells: r.values.map((v, i) => {
         const isToday = i === r.values.length - 1;
-        const text = isPair(v) ? pairText(v) : pairTable && v != null ? String(Math.round(v)) : fmt(v);
-        const segments = isPair(v) && !isToday && text.length > 6 ? text.split("/") : null;
-        return { text, segments, state: cellState(r, i), today: isToday, empty: text === "—" };
+        // В прошлых днях пары показываем только первым числом (вход или «пришло»): дробь не влезает в узкий столбец.
+        const first = isPair(v) && !isToday ? v[0] : v;
+        const text = isPair(first) ? pairText(first) : pairTable && first != null ? String(Math.round(first)) : fmt(first);
+        return { text, state: cellState(r, i), today: isToday, empty: text === "—" };
       }),
     })),
     issues,

@@ -91,17 +91,17 @@ test("длинный список проблем сворачивается в �
   assert.equal(kso.issues[2].text, "и ещё 3");
 });
 
-test("история СКУД сохраняет входы и выходы и не подменяет отсутствие данных нулём", () => {
+test("история СКУД: сегодня парой, прошлые дни только входами, отсутствие данных не подменяется нулём", () => {
   const skud = normalize(demoPayload("long").payload.services[0]);
   assert.equal(skud.rows[0].cells[6].text, "7191/1520");
-  assert.equal(skud.rows[0].cells[0].text, "7020/1488");
+  assert.equal(skud.rows[0].cells[0].text, "7020");
   assert.equal(skud.n, "57 556/12 188".replace(/ /g, "\u00a0"));
   const unavailable = normalize({
     service_id: "access_control", type: "park-table", status: "down",
     rows: [{ park: "Тестовый парк", values: [[7191, 1520], [null, null]] }],
   });
   assert.equal(unavailable.n, "—");
-  assert.deepEqual(unavailable.rows[0].cells[0].segments, ["7191", "1520"]);
+  assert.equal(unavailable.rows[0].cells[0].text, "7191");
   assert.equal(unavailable.rows[0].cells[1].text, "—");
 });
 

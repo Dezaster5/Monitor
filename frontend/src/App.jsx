@@ -277,7 +277,8 @@ function Screen({ screen, dateLabels, offline, theme, onTheme }) {
     };
   }, [page, hot, screen.emergency, pages.length]);
 
-  const days = dateLabels.map((d, i) => (i === dateLabels.length - 1 ? "сегодня" : dayLabel(d)));
+  // только число месяца: «сб 12» не помещается в узкие столбцы
+  const days = dateLabels.map((d, i) => (i === dateLabels.length - 1 ? "сегодня" : dayLabel(d).split(" ").pop()));
   const shown = new Set(pages[current].map((s) => s.id));
 
   return (
@@ -405,7 +406,7 @@ function Panel({ s, days, single }) {
           <div className={`tb-wrap ${s.pairTable ? "pair" : ""} ${s.rows.length > 8 ? "rows-many" : ""}`} style={{ "--row": dense ? "44px" : "54px", "--hist": Math.max(days.length - 1, 1) }}>
             <div className="tb th">
               <div>Парк · {s.unit}</div>
-              {days.map((d, i) => <div key={d} className="thd">{s.pairTable && i < days.length - 1 ? d.split(" ")[1] : d}</div>)}
+              {days.map((d) => <div key={d} className="thd">{d}</div>)}
             </div>
             {s.rows.map((r) => (
               <div key={r.park} className="tb tr">
@@ -413,10 +414,9 @@ function Panel({ s, days, single }) {
                 {r.cells.map((c, i) => (
                   <div
                     key={i}
-                    className={`tc ${c.today ? "today" : ""} ${c.state} ${c.empty ? "empty" : ""} ${c.segments ? "stacked" : ""} ${c.today && c.text.length > 9 ? "long" : ""}`}
-                    aria-label={c.segments ? c.text : undefined}
+                    className={`tc ${c.today ? "today" : ""} ${c.state} ${c.empty ? "empty" : ""} ${c.today && c.text.length > 9 ? "long" : ""}`}
                   >
-                    {c.segments ? <><span>{c.segments[0]}/</span><span>{c.segments[1]}</span></> : c.text}
+                    {c.text}
                   </div>
                 ))}
               </div>
@@ -438,13 +438,16 @@ function Panel({ s, days, single }) {
           {s.checks.length ? (
             <div className="checks">
               <div className="checks-h">Проверки модулей</div>
-              {s.checks.map((c) => (
-                <div key={c.label} className="ck">
-                  <span className={`dot ${c.state}`} style={{ width: 16, height: 16 }} />
-                  <span className="ckl">{c.label}</span>
-                  <span className={`ckv ${c.state}`}>{c.value}</span>
-                </div>
-              ))}
+              {/* больше 6 проверок (линии по локациям): две колонки, «online» уже сказано в шапке */}
+              <div className={`ck-list ${s.checks.length > 6 ? "two" : ""}`} style={s.checks.length > 6 ? { gridTemplateRows: `repeat(${Math.ceil(s.checks.length / 2)}, minmax(0, 1fr))` } : undefined}>
+                {s.checks.map((c) => (
+                  <div key={c.label} className="ck">
+                    <span className={`dot ${c.state}`} style={{ width: 16, height: 16 }} />
+                    <span className="ckl">{c.label}</span>
+                    <span className={`ckv ${c.state}`}>{s.checks.length > 6 ? c.value.replace(/\s+online$/i, "") : c.value}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : null}
         </div>
