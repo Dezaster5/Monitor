@@ -7,12 +7,20 @@
         theme that Android TV and Chrome kiosk builds apply by default. -->
     <meta name="color-scheme" content="only light" />
     <title>IT Monitoring Dashboard</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- на ТВ нет консоли: пока приложение не запустилось, видно «Загрузка» или текст ошибки -->
+    <div id="root"><p id="boot" style="font: 32px sans-serif; margin: 48px; color: #888">Загрузка…</p></div>
+    <script>
+      window.addEventListener("error", function (e) {
+        var b = document.getElementById("boot");
+        if (b) b.textContent = "Ошибка: " + (e.message || (e.target && (e.target.src || e.target.href)) || "неизвестно");
+      }, true);
+      setTimeout(function () {
+        var b = document.getElementById("boot");
+        if (b) b.textContent += " Скрипт не запустился за 15 с.";
+      }, 15000);
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
