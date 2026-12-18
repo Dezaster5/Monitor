@@ -12,3 +12,5 @@ desktop.ini
 check_amplitude.py
 check_qr_properties.py
 checking
+exports/
+sms_messages_*.csv
