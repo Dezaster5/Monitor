@@ -229,6 +229,12 @@ def incident_events() -> list[dict]:
 
 
 def totals_from_snapshot(service: MonitoredService, snapshot: ServiceSnapshot) -> dict:
+    if service.service_id == "avapass":
+        return {
+            "registered_today": snapshot.display_payload.get("today"),
+            "registered_yesterday": snapshot.display_payload.get("secondaryValue"),
+            "errors_count": snapshot.errors_count,
+        }
     if service.service_id == "access_control" and isinstance(snapshot.today_value, dict):
         # Polled snapshots wrap the pair as {"value": {"in", "out"}}; mock seeds did not.
         today = snapshot.today_value.get("value", snapshot.today_value)

@@ -4,9 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from .external_services import (
     access_control_failure_reason,
@@ -453,3 +456,40 @@ class AccessControlPayloadTests(TestCase):
             access_control_failure_reason(HTTPError("http://x", 404, "Not Found", {}, None), "/stats/passes/", 8),
             "/stats/passes/ ответил HTTP 404",
         )
+
+
+class DashboardAuthTests(TestCase):
+    def setUp(self):
+        cache.clear()  # throttle counters live in the cache
+        self.api = APIClient(enforce_csrf_checks=True)
+        get_user_model().objects.create_user("tv", password="correct-horse-battery")
+
+    def login(self, password):
+        self.api.get("/api/v1/auth/session/")
+        token = self.api.cookies["csrftoken"].value
+        return self.api.post(
+            "/api/v1/auth/login/",
+            {"username": "tv", "password": password},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+
+    def test_dashboard_requires_login_but_health_stays_open(self):
+        self.assertEqual(self.api.get("/api/v1/monitoring/dashboard/").status_code, 403)
+        self.assertEqual(self.api.get("/api/v1/monitoring/services/").status_code, 403)
+        self.assertEqual(self.api.get("/api/v1/health/").status_code, 200)
+
+    def test_only_the_right_password_opens_the_dashboard(self):
+        self.assertEqual(self.login("wrong-password").status_code, 400)
+        self.assertEqual(self.api.get("/api/v1/monitoring/dashboard/").status_code, 403)
+
+        self.assertEqual(self.login("correct-horse-battery").status_code, 200)
+        self.assertEqual(self.api.get("/api/v1/monitoring/dashboard/").status_code, 200)
+
+    def test_login_without_csrf_token_is_rejected(self):
+        response = self.api.post(
+            "/api/v1/auth/login/",
+            {"username": "tv", "password": "correct-horse-battery"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)

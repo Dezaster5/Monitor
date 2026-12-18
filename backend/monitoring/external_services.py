@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from django.db import transaction
 from django.utils import timezone
@@ -36,7 +36,10 @@ from .models import (
 )
 
 
-REMOVED_SERVICE_IDS = ("green_api", "sip_telephony")
+REMOVED_SERVICE_IDS = ("avatracker", "green_api", "sip_telephony")
+AVAPASS_HEALTH_URL = "https://avapass.avatariya.kz/django/api/health/"
+AVAPASS_STATS_URL = "https://avapass.avatariya.kz/django/api/v1/monitoring/stats/"
+AVAPASS_STATS_WARNING_SECONDS = 15 * 60
 ACCESS_CONTROL_HEALTH_PATH = "/health/"
 ACCESS_CONTROL_STATS_PATH = "/stats/passes/"
 AMPLITUDE_DEFAULT_URL = "https://amplitude.com/api/2"
@@ -99,6 +102,7 @@ def disable_removed_services() -> None:
 def poll_all_external_services() -> list[dict]:
     disable_removed_services()
     return [
+        poll_avapass(),
         poll_restaurant_qr(),
         poll_kso_park(),
         poll_access_control(),
@@ -109,6 +113,170 @@ def poll_all_external_services() -> list[dict]:
         poll_mobile_kassa(),
         poll_smsc(),
     ]
+
+
+def poll_avapass() -> dict:
+    started_at = timezone.now()
+    started_clock = monotonic()
+    service = ensure_service(
+        "avapass",
+        name="AvaPass",
+        endpoint="avapass",
+        service_type=ServiceType.APP,
+        unit="регистраций сегодня",
+        source_url=AVAPASS_HEALTH_URL,
+        config={"mode": "avapass_health_and_stats"},
+    )
+    timeout = max(1, min(service.timeout_seconds, 8))
+    payload = {
+        "service_id": service.service_id,
+        "endpoint": service.endpoint_slug,
+        "name": service.name,
+        "type": service.service_type,
+        "today": None,
+        "unit": service.unit,
+        "week": None,
+        "metaLabel": "вчера",
+        "secondaryValue": None,
+        "errors": 0,
+        "updated": timezone.localtime(started_at).strftime("%H:%M"),
+        "stats": avapass_tiles(),
+        "checks": [],
+        "issues": [],
+        "summary": {},
+    }
+    health_status = stats_status = None
+    error = None
+    try:
+        health, health_status = request_json(AVAPASS_HEALTH_URL, timeout=timeout, allow_redirects=False)
+        if health_status != 200 or not isinstance(health, dict) or health.get("status") != "ok":
+            raise ExternalPollError("Health-check не подтвердил готовность AvaPass", code="AVAPASS_BAD_HEALTH", http_status=health_status)
+    except (ExternalPollError, OSError) as exc:
+        error = avapass_request_error(exc)
+        health_status = error.http_status or health_status
+        payload["status"] = Status.DOWN
+        payload["checks"] = [{"label": "Health-check", "value": str(error), "state": "down"}]
+    else:
+        payload["checks"] = [{"label": "Health-check", "value": "online", "state": "ok"}]
+        try:
+            token = required_env("AVAPASS_API_TOKEN")
+            if not token.isascii() or any(not (33 <= ord(char) <= 126) for char in token):
+                raise ExternalPollError("Некорректный токен", code="AVAPASS_INVALID_TOKEN")
+            stats, stats_status = request_json(
+                AVAPASS_STATS_URL, bearer_token=token, timeout=timeout, allow_redirects=False,
+            )
+            if stats_status != 200:
+                raise ExternalPollError("Неожиданный ответ статистики", code="AVAPASS_BAD_STATS", http_status=stats_status)
+            apply_avapass_stats(payload, stats, timezone.now())
+        except (ExternalPollError, OSError) as exc:
+            error = avapass_request_error(exc)
+            stats_status = error.http_status or stats_status
+            missing = error.code == "AVAPASS_ENV_MISSING"
+            payload["status"] = Status.NO_DATA if missing else Status.WARNING
+            payload["checks"].append({
+                "label": "Статистика", "value": str(error), "state": "no_data" if missing else "warning",
+            })
+
+    if error:
+        tone = "down" if payload["status"] == Status.DOWN else "warn"
+        check = payload["checks"][-1]
+        payload["issues"] = [{"tone": tone, "text": f"{check['label']}: {error}"}]
+        payload["errors"] = 1
+
+    persist_poll(
+        service, payload, started_at, elapsed_ms(started_clock),
+        stats_status if stats_status is not None else health_status,
+        {"health_http_status": health_status, "stats_http_status": stats_status},
+        error,
+    )
+    return payload
+
+
+def avapass_request_error(exc) -> ExternalPollError:
+    code = getattr(exc, "code", "AVAPASS_NETWORK_ERROR")
+    http_status = getattr(exc, "http_status", None)
+    if code == "AVAPASS_ENV_MISSING":
+        reason = "Нет токена"
+    elif code == "AVAPASS_INVALID_TOKEN":
+        reason = "Неверный формат токена"
+    elif code in {"AVAPASS_BAD_HEALTH", "AVAPASS_BAD_STATS", "EXTERNAL_INVALID_JSON"}:
+        reason = "Некорректный ответ"
+    elif http_status in {401, 403}:
+        reason = f"Нет доступа ({http_status})"
+    elif http_status:
+        reason = f"HTTP {http_status}"
+    elif code == "EXTERNAL_TIMEOUT" or isinstance(getattr(exc.__cause__, "reason", None), TimeoutError):
+        reason = "Таймаут"
+    else:
+        reason = "Нет соединения"
+    return ExternalPollError(reason, code=code, http_status=http_status)
+
+
+def avapass_tiles(active_passes=None, employees=None, unsynced=None) -> list[dict]:
+    return [
+        {"label": label, "value": "—" if value is None else f"{value:,}".replace(",", " ")}
+        for label, value in (
+            ("активные паспорта", active_passes),
+            ("на смене", employees),
+            ("не в BigData", unsynced),
+        )
+    ]
+
+
+def apply_avapass_stats(payload: dict, stats, checked_at) -> None:
+    fields = {
+        "kids": ("total", "active", "registeredToday", "registeredYesterday", "under120", "over120",
+                 "heightUnknown", "withParent", "withoutParent", "syncedWithBigData", "notSyncedWithBigData"),
+        "avapasses": ("active", "revoked"),
+        "shift": ("employeesOnShift", "forgottenOpenShifts"),
+    }
+    invalid = ExternalPollError("Некорректная статистика AvaPass", code="AVAPASS_BAD_STATS")
+    if not isinstance(stats, dict) or not isinstance(stats.get("generatedAt"), str):
+        raise invalid
+    try:
+        generated_at = datetime.fromisoformat(stats["generatedAt"])
+    except ValueError as exc:
+        raise invalid from exc
+    if timezone.is_naive(generated_at):
+        raise invalid
+
+    summary = {"generatedAt": generated_at.isoformat()}
+    for section, names in fields.items():
+        source = stats.get(section)
+        if not isinstance(source, dict):
+            raise invalid
+        values = {name: source.get(name) for name in names}
+        if any(type(value) is not int or value < 0 for value in values.values()):
+            raise invalid
+        summary[section] = values
+
+    kids = summary["kids"]
+    passes = summary["avapasses"]
+    shift = summary["shift"]
+    payload.update(
+        today=kids["registeredToday"],
+        secondaryValue=kids["registeredYesterday"],
+        stats=avapass_tiles(passes["active"], shift["employeesOnShift"], kids["notSyncedWithBigData"]),
+        summary=summary,
+    )
+    issues = []
+    age_seconds = (checked_at - generated_at).total_seconds()
+    stale = age_seconds >= AVAPASS_STATS_WARNING_SECONDS or age_seconds < -120
+    if stale:
+        payload["checks"][0] = {"label": "Статистика", "value": "Проверьте время данных", "state": "warning"}
+        issues.append({"tone": "warn", "text": "AvaPass: статистика устарела или метка времени в будущем"})
+
+    forgotten = shift["forgottenOpenShifts"]
+    if forgotten:
+        issues.append({"tone": "warn", "text": f"Незакрытые смены прошлых дней: {forgotten}"})
+    payload["checks"].append({
+        "label": "Смены прошлых дней",
+        "value": f"{forgotten} открыто",
+        "state": "warning" if forgotten else "ok",
+    })
+    payload["status"] = Status.WARNING if issues else Status.WORKING
+    payload["errors"] = forgotten + int(stale)
+    payload["issues"] = issues
 
 
 def poll_restaurant_qr() -> dict:
@@ -2260,6 +2428,11 @@ def sync_incident(service, snapshot, poll_log, payload, error):
         )
 
 
+class RejectRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def request_json(
     url,
     *,
@@ -2269,6 +2442,7 @@ def request_json(
     basic_auth=None,
     json_body=None,
     timeout=30,
+    allow_redirects=True,
 ):
     if params:
         url = f"{url}{'&' if '?' in url else '?'}{urlencode(params)}"
@@ -2285,8 +2459,9 @@ def request_json(
         headers["Content-Type"] = "application/json"
         body = json.dumps(json_body).encode("utf-8")
     request = Request(url, data=body, headers=headers)
+    open_request = urlopen if allow_redirects else build_opener(RejectRedirect()).open
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with open_request(request, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
             return body, response.status
     except HTTPError as exc:

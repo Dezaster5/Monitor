@@ -424,23 +424,23 @@ const SERVICES = [
     ],
   },
   {
-    name:"AvaTracker",
-    status:"working",
+    name:"AvaPass",
+    status:"no_data",
     type:"app",
-    today:180,
-    unit:"отметок",
-    week:1260,
-    errors:3,
-    updated:"14:30",
+    today:null,
+    unit:"регистраций сегодня",
+    week:null,
+    metaLabel:"вчера",
+    errors:0,
+    updated:"—",
+    static:true,
     stats:[
-      {label:"сотрудники", value:"92"},
-      {label:"опоздания", value:"12", tone:"warn"},
-      {label:"пропуски", value:"3", tone:"warn"},
+      {label:"активные паспорта", value:"—"},
+      {label:"на смене", value:"—"},
+      {label:"не в BigData", value:"—"},
     ],
     checks:[
-      {label:"FaceID", value:"1 ошибка", state:"warn"},
-      {label:"Геолокация", value:"2 ошибки", state:"warn"},
-      {label:"Журнал смен", value:"online", state:"ok"},
+      {label:"Статистика", value:"нет данных", state:"no_data"},
     ],
   },
   {
@@ -652,7 +652,6 @@ const EVENTS = [
   {lvl:"down", svc:"Контроль СКУД · Almaty Water World", txt:"1 турникет offline, входы идут через соседнюю группу"},
   {lvl:"warning", svc:"Мобильное приложение HR", txt:"6 ошибок входа и регистрации за сегодня"},
   {lvl:"warning", svc:"NPS рассылки", txt:"2 события BigData находятся в повторной обработке"},
-  {lvl:"warning", svc:"AvaTracker", txt:"FaceID и геолокация дали 3 ошибки за день"},
   {lvl:"warning", svc:"Web Kassa", txt:"3 чека в офлайн-очереди ОФД"},
   {lvl:"warning", svc:"Линии провайдера · Astana Water World", txt:"1 кратковременный разрыв канала"},
   {lvl:"warning", svc:"Green API", txt:"12 сообщений в очереди отправки"},
@@ -660,7 +659,7 @@ const EVENTS = [
 ];
 
 const LABEL={working:"Работает",warning:"Предупреждение",down:"Не работает",no_data:"Нет данных"};
-const fmt=n=>Math.round(n).toLocaleString("ru-RU");
+const fmt=n=>n==null?"—":Math.round(n).toLocaleString("ru-RU");
 const p2=n=>String(n).padStart(2,"0");
 const PARK_PAGE_SIZE=4;
 let parkPage=0;
