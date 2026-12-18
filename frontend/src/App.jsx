@@ -209,6 +209,42 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [downKey]);
 
+  // телевизор не должен засыпать: экран неподвижен, а пульт никто не трогает.
+  // Wake Lock работает только на https (прод), беззвучное видео по кругу держит экран и в браузерах без него
+  useEffect(() => {
+    let lock = null;
+    const video = document.createElement("video");
+    video.src = "/keep-awake.mp4";
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.style.cssText = "position:fixed;right:0;bottom:0;width:4px;height:4px;pointer-events:none;z-index:-1";
+    document.body.appendChild(video);
+    const keepAwake = () => {
+      if (document.visibilityState !== "visible") return;
+      video.play().catch(() => {});
+      if (!lock && navigator.wakeLock) {
+        navigator.wakeLock.request("screen").then((l) => {
+          lock = l;
+          l.addEventListener("release", () => { lock = null; });
+        }).catch(() => {});
+      }
+    };
+    keepAwake();
+    document.addEventListener("visibilitychange", keepAwake);
+    window.addEventListener("pointerdown", keepAwake);
+    window.addEventListener("keydown", keepAwake);
+    return () => {
+      document.removeEventListener("visibilitychange", keepAwake);
+      window.removeEventListener("pointerdown", keepAwake);
+      window.removeEventListener("keydown", keepAwake);
+      lock?.release();
+      video.remove();
+    };
+  }, []);
+
   const offline = failed || (!DEMO && !!lastOk && now - lastOk.getTime() > 3 * interval);
   const screen = useMemo(
     () => (dash ? buildScreen(dash.services, { changes, now, offline, lastOk }) : null),
