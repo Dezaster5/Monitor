@@ -51,7 +51,7 @@ const parkNamePattern = new RegExp(
   "gi",
 );
 
-function shortParkNames(text) {
+export function shortParkNames(text) {
   return String(text ?? "").replace(parkNamePattern, (_, cityFirst, typeAfter, typeFirst, cityAfter, typeOnly) => {
     const type = PARK_TYPES[(typeAfter || typeFirst || typeOnly).toLowerCase()];
     const city = cityFirst || cityAfter;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AuthRequiredError, fetchDashboard, fetchSession, login } from "./api";
-import { buildScreen, hhmm, trackChanges, PAGE_MS, HOT_PAGE_MS } from "./lib/model";
+import { buildScreen, hhmm, shortParkNames, trackChanges, PAGE_MS, HOT_PAGE_MS } from "./lib/model";
 import { keepScreenAwake } from "./lib/keepAwake";
 
 /*
@@ -253,11 +253,12 @@ export default function App() {
 
   return (
     <div className={`viewport th-${theme}`}>
-      <div className="stage" style={{ transform: `translate(-50%, -50%) scale(${scale})` }}>
+      <div className={`stage ${holidayEnabled(now) ? "festive" : ""}`} style={{ transform: `translate(-50%, -50%) scale(${scale})` }}>
         {holidayEnabled(now) && <HolidayDecorations />}
         {screen?.pages.length ? <Screen screen={screen} dateLabels={dash.date_labels || []} offline={offline} theme={theme} onTheme={toggleTheme} /> : (
           <Loading title={screen?.top.title || (offline ? "Нет связи с сервером" : "Загружаем данные")} />
         )}
+        <EventTicker events={dash?.events || []} lastOk={lastOk} offline={offline} />
       </div>
     </div>
   );
@@ -387,9 +388,39 @@ function Clock() {
   }, []);
   return (
     <div className="clock">
-      <div className="clock-time">{hhmm(t)}</div>
+      <div className="clock-time">{hhmm(t)}<span className="clock-seconds">:{String(t.getSeconds()).padStart(2, "0")}</span></div>
       <div className="clock-date">{`${WEEKDAYS[t.getDay()]}, ${t.getDate()} ${MONTHS[t.getMonth()]}`}</div>
     </div>
+  );
+}
+
+function EventTicker({ events, lastOk, offline }) {
+  const recent = events.slice(0, 8);
+  const items = recent.length ? recent : [{
+    lvl: offline ? "down" : "ok",
+    svc: offline ? "Нет связи с сервером" : "Мониторинг",
+    txt: lastOk ? `Обновлено в ${hhmm(lastOk)}` : "Ожидаем данные",
+  }];
+  const repeated = Array.from({ length: Math.ceil(4 / items.length) }, () => items).flat();
+  return (
+    <footer className="event-ticker">
+      <span className={`ticker-label ${offline ? "offline" : ""}`}><span className="freshdot" />События</span>
+      <div className="ticker-window">
+        <div className="ticker-track">
+          {[0, 1].map((copy) => (
+            <div className="ticker-group" key={copy} aria-hidden={copy === 1 ? true : undefined}>
+              {repeated.map((event, index) => (
+                <span className="ticker-event" key={index} aria-hidden={index >= items.length ? true : undefined}>
+                  <span className={`dot ${event.lvl}`} />
+                  <b>{shortParkNames(event.svc)}</b>
+                  <span>{shortParkNames(event.txt)}</span>
+                </span>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    </footer>
   );
 }
 
