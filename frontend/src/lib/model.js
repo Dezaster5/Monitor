@@ -89,7 +89,7 @@ export function normalize(s) {
         // В прошлых днях пары показываем только первым числом (вход или «пришло»): дробь не влезает в узкий столбец.
         const first = isPair(v) && !isToday ? v[0] : v;
         const text = isPair(first) ? pairText(first) : pairTable && first != null ? String(Math.round(first)) : fmt(first);
-        return { text, state: cellState(r, i), today: isToday, empty: text === "—" };
+        return { text, fullText: isPair(v) ? pairText(v) : undefined, state: cellState(r, i), today: isToday, empty: text === "—" };
       }),
     })),
     issues,

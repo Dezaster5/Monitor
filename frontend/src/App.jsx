@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AuthRequiredError, fetchDashboard, fetchSession, login } from "./api";
 import { buildScreen, hhmm, trackChanges, PAGE_MS, HOT_PAGE_MS } from "./lib/model";
+import { keepScreenAwake } from "./lib/keepAwake";
 
 /*
  * Экран рисуется на сцене 1920×1080 и масштабируется под то, что отдаёт телевизор:
@@ -16,6 +17,37 @@ const MONTHS = ["января", "февраля", "марта", "апреля", 
 
 const params = new URLSearchParams(window.location.search);
 const DEMO = import.meta.env.DEV ? params.get("demo") : null;
+
+function holidayEnabled(now) {
+  if (params.get("holiday") === "off") return false;
+  if (params.get("holiday") === "on") return true;
+  // Праздничный сезон по времени Казахстана.
+  const date = new Date(now + 5 * 60 * 60 * 1000);
+  return (date.getUTCMonth() === 11 && date.getUTCDate() >= 15)
+    || (date.getUTCMonth() === 0 && date.getUTCDate() <= 14);
+}
+
+const GARLAND_COLORS = ["gold", "red", "green", "ice"];
+
+function HolidayDecorations() {
+  return (
+    <div className="holiday-decoration" aria-hidden="true">
+      <div className="holiday-garland">
+        {Array.from({ length: 44 }, (_, i) => (
+          <span key={i}
+            className={`holiday-bulb ${GARLAND_COLORS[i % GARLAND_COLORS.length]}`}
+            style={{ "--drop": `${Math.round(Math.sin((i % 11) * Math.PI / 10) * 12)}px` }}
+          />
+        ))}
+      </div>
+      <span className="holiday-snowflake left top-corner">❄</span>
+      <span className="holiday-snowflake right top-corner">❄</span>
+      <span className="holiday-snowflake left bottom-corner">✦</span>
+      <span className="holiday-snowflake right bottom-corner">✦</span>
+      <div className="holiday-footer">С Новым годом!</div>
+    </div>
+  );
+}
 
 function readPreference(key) {
   try {
@@ -209,41 +241,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [downKey]);
 
-  // телевизор не должен засыпать: экран неподвижен, а пульт никто не трогает.
-  // Wake Lock работает только на https (прод), беззвучное видео по кругу держит экран и в браузерах без него
-  useEffect(() => {
-    let lock = null;
-    const video = document.createElement("video");
-    video.src = "/keep-awake.mp4";
-    video.muted = true;
-    video.loop = true;
-    video.playsInline = true;
-    video.setAttribute("muted", "");
-    video.setAttribute("playsinline", "");
-    video.style.cssText = "position:fixed;right:0;bottom:0;width:4px;height:4px;pointer-events:none;z-index:-1";
-    document.body.appendChild(video);
-    const keepAwake = () => {
-      if (document.visibilityState !== "visible") return;
-      video.play().catch(() => {});
-      if (!lock && navigator.wakeLock) {
-        navigator.wakeLock.request("screen").then((l) => {
-          lock = l;
-          l.addEventListener("release", () => { lock = null; });
-        }).catch(() => {});
-      }
-    };
-    keepAwake();
-    document.addEventListener("visibilitychange", keepAwake);
-    window.addEventListener("pointerdown", keepAwake);
-    window.addEventListener("keydown", keepAwake);
-    return () => {
-      document.removeEventListener("visibilitychange", keepAwake);
-      window.removeEventListener("pointerdown", keepAwake);
-      window.removeEventListener("keydown", keepAwake);
-      lock?.release();
-      video.remove();
-    };
-  }, []);
+  useEffect(keepScreenAwake, []);
 
   const offline = failed || (!DEMO && !!lastOk && now - lastOk.getTime() > 3 * interval);
   const screen = useMemo(
@@ -256,6 +254,7 @@ export default function App() {
   return (
     <div className={`viewport th-${theme}`}>
       <div className="stage" style={{ transform: `translate(-50%, -50%) scale(${scale})` }}>
+        {holidayEnabled(now) && <HolidayDecorations />}
         {screen?.pages.length ? <Screen screen={screen} dateLabels={dash.date_labels || []} offline={offline} theme={theme} onTheme={toggleTheme} /> : (
           <Loading title={screen?.top.title || (offline ? "Нет связи с сервером" : "Загружаем данные")} />
         )}
@@ -441,8 +440,13 @@ function Panel({ s, days, single }) {
         s.rows.length ? (
           <div className={`tb-wrap ${s.pairTable ? "pair" : ""} ${s.rows.length > 8 ? "rows-many" : ""}`} style={{ "--row": dense ? "44px" : "54px", "--hist": Math.max(days.length - 1, 1) }}>
             <div className="tb th">
-              <div>Парк · {s.unit}</div>
-              {days.map((d) => <div key={d} className="thd">{d}</div>)}
+              <div>Парк · {s.pairTable ? s.unit.split("/")[0] : s.unit}</div>
+              {days.map((d, i) => (
+                <div key={d} className="thd">
+                  {d}
+                  {s.pairTable && i === days.length - 1 && <span className="pair-heading-unit">{s.unit}</span>}
+                </div>
+              ))}
             </div>
             {s.rows.map((r) => (
               <div key={r.park} className="tb tr">
@@ -451,6 +455,9 @@ function Panel({ s, days, single }) {
                   <div
                     key={i}
                     className={`tc ${c.today ? "today" : ""} ${c.state} ${c.empty ? "empty" : ""} ${c.today && c.text.length > 9 ? "long" : ""}`}
+                    style={s.pairTable ? { "--cell-chars": Math.max(1, c.text.length) } : undefined}
+                    title={c.fullText}
+                    aria-label={c.fullText || undefined}
                   >
                     {c.text}
                   </div>

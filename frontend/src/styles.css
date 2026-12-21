@@ -21,6 +21,45 @@ html.idle, html.idle * { cursor: none; }
 .viewport { position: fixed; inset: 0; overflow: hidden; background: var(--bg); color: var(--t1); }
 .stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: center; }
 
+.keep-awake-video {
+  position: fixed; right: 2px; bottom: 2px; width: 4px; height: 4px;
+  opacity: 0.08; pointer-events: none; z-index: 1;
+}
+
+/* Новогодние украшения занимают только наружные поля сцены. */
+.holiday-decoration {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  overflow: hidden; user-select: none;
+}
+.holiday-garland {
+  position: absolute; left: 58px; right: 58px; top: 4px; height: 38px;
+  display: flex; justify-content: space-between; padding: 0 10px;
+  border-top: 2px solid #436b58;
+}
+.holiday-bulb {
+  position: relative; top: var(--drop); width: 12px; height: 19px; margin-top: 7px;
+  border-radius: 65% 65% 48% 48%; background: currentColor; box-shadow: 0 0 12px currentColor;
+}
+.holiday-bulb::before {
+  content: ""; position: absolute; top: calc(-7px - var(--drop)); left: 4px; width: 4px; height: calc(7px + var(--drop));
+  background: #587362; border-radius: 2px 2px 0 0;
+}
+.holiday-bulb.gold { color: #f7ce73; }
+.holiday-bulb.red { color: #ef8581; }
+.holiday-bulb.green { color: #78d5a6; }
+.holiday-bulb.ice { color: #94c7f3; }
+.holiday-snowflake { position: absolute; color: #93b6cf; font-size: 27px; line-height: 1; }
+.holiday-snowflake.left { left: 10px; }
+.holiday-snowflake.right { right: 10px; }
+.holiday-snowflake.top-corner { top: 12px; }
+.holiday-snowflake.bottom-corner { bottom: 12px; color: #dbb36a; }
+.holiday-footer {
+  position: absolute; bottom: 12px; left: 48px; right: 48px;
+  color: #dbb36a; font-size: 19px; font-weight: 500; text-align: center;
+}
+.th-light .holiday-footer { color: #805713; }
+.th-light .holiday-snowflake { color: #467c9b; }
+
 .pnum, .tc, .tv, .ckv, .clock-time, .nav-page { font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
 
 .screen {
@@ -88,6 +127,8 @@ html.idle, html.idle * { cursor: none; }
 .tb-wrap.rows-many .park { font-size: 26px; }
 .tb-wrap.pair { --today: 168px; }
 .pair .thd { font-size: 20px; }
+.pair .tb.th { height: 46px; flex-shrink: 0; }
+.pair-heading-unit { display: block; font-size: 16px; line-height: 1.2; }
 .tb {
   display: grid; grid-template-columns: var(--park, 324px) repeat(var(--hist, 6), minmax(0, 1fr)) var(--today);
   align-items: center; column-gap: 2px; height: var(--row);
@@ -100,9 +141,10 @@ html.idle, html.idle * { cursor: none; }
   font-size: 40px; height: calc(100% - 2px); line-height: 1; display: flex; align-items: center; justify-content: flex-end;
   color: var(--t1); font-weight: 500; padding: 0 14px;
 }
-.pair .tc { font-size: 20px; padding: 0 2px; }
-.pair .tc.today { font-size: 30px; padding: 0 8px; }
-.pair .tc.today.long { font-size: 21px; }
+.pair .tc { font-size: 20px; font-size: min(20px, calc(80px / var(--cell-chars, 4))); padding: 0 2px; }
+.pair .tc.today, .tb-wrap.pair.rows-many .tc.today {
+  font-size: 24px; font-size: min(30px, calc(240px / var(--cell-chars, 8))); padding: 0 8px;
+}
 .tc.warn { color: var(--warn-ink); background: var(--warn-bg); }
 .tc.down { color: var(--down-ink); background: var(--down-cell); }
 .tc.empty { color: var(--t3); }

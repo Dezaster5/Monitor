@@ -95,6 +95,7 @@ test("история СКУД: сегодня парой, прошлые дни 
   const skud = normalize(demoPayload("long").payload.services[0]);
   assert.equal(skud.rows[0].cells[6].text, "7191/1520");
   assert.equal(skud.rows[0].cells[0].text, "7020");
+  assert.match(skud.rows[0].cells[0].fullText, /^7020\/\d+$/);
   assert.equal(skud.n, "57 556/12 188".replace(/ /g, "\u00a0"));
   const unavailable = normalize({
     service_id: "access_control", type: "park-table", status: "down",
