@@ -36,7 +36,7 @@ test("только внимание: проблемные первыми", () =>
 test("один сбой: в шапке сервис и причина, он на первом экране", () => {
   const s = screen("down");
   assert.equal(s.top.title, "Сбой: Контроль СКУД");
-  assert.match(s.top.sub, /^Almaty Water World: 1 турникет offline · ещё 5/);
+  assert.match(s.top.sub, /^WW Almaty: 1 турникет offline · ещё 5/);
   assert.equal(s.pages[0][0].id, "access_control");
 });
 
@@ -71,7 +71,7 @@ test("много сбоев и лежит всё: режим аварии, вс�
   assert.equal(m.top.title, "Сбой у 5 сервисов");
   assert.equal(m.cards.length, 10);
   assert.equal(m.cards.at(-1).state, "В норме");
-  assert.deepEqual(m.cards[0].lines.map((l) => l.park), ["Almaty Water World, Almaty Ice World"]);
+  assert.deepEqual(m.cards[0].lines.map((l) => l.park), ["WW Almaty, IW Almaty"]);
   const a = screen("all");
   assert.equal(a.top.title, "Сбой у всех 11 сервисов");
   assert.equal(a.wide, true);
@@ -125,6 +125,40 @@ test("пустые ячейки и проблема без текста", () => 
 test("разбор текста проблемы", () => {
   assert.deepEqual(splitIssue("Water World: 1 турникет offline"), { park: "Water World", text: "1 турникет offline" });
   assert.deepEqual(splitIssue("5 отказов доступа за день"), { park: "", text: "5 отказов доступа за день" });
+});
+
+test("короткие названия парков в таблицах, проверках и сообщениях", () => {
+  const parks = [
+    ["Almaty Rock World", "RW Almaty"],
+    ["Almaty Ice World", "IW Almaty"],
+    ["Almaty Water World", "WW Almaty"],
+    ["Almaty Magic Forest", "MF Almaty"],
+    ["Astana Water World", "WW Astana"],
+    ["Karaganda Rock World", "RW Karaganda"],
+    ["Taraz Ice World", "IW Taraz"],
+    ["Shymkent Ice World", "IW Shymkent"],
+    ["Tashkent Rock World", "RW Tashkent"],
+    ["Winter world Almaty", "IW Almaty"],
+    ["water world ASTANA", "WW Astana"],
+    ["New Adventure Park", "New Adventure Park"],
+  ];
+  const s = normalize({
+    service_id: "test", type: "park-table", status: "down",
+    rows: parks.map(([park]) => ({ park, values: [42] })),
+    checks: parks.map(([label]) => ({ label, value: "online", state: "ok" })),
+    issues: [{ tone: "down", text: "Water world Almaty и Winter world Shymkent: нет связи с Tashkent Rock World" }],
+    stats: [{ label: "Almaty Magic Forest", value: "12" }],
+  });
+  assert.deepEqual(s.rows.map((r) => [r.park, r.parkLabel]), parks);
+  assert.deepEqual(s.checks.map((c) => [c.label, c.displayLabel]), parks);
+  assert.equal(s.n, String(parks.length * 42));
+  assert.deepEqual(s.issues[0], { park: "WW Almaty и IW Shymkent", text: "нет связи с RW Tashkent", tone: "down" });
+  assert.equal(s.stats[0].displayLabel, "MF Almaty");
+  const fallback = normalize({
+    service_id: "internet_lines", type: "app", status: "down",
+    checks: [{ label: "Rock world Karaganda", value: "offline", state: "down" }],
+  });
+  assert.equal(fallback.issues[0].text, "RW Karaganda: offline");
 });
 
 test("метка «новое» и звук: только при ухудшении, не при первой загрузке", () => {

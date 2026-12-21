@@ -450,7 +450,7 @@ function Panel({ s, days, single }) {
             </div>
             {s.rows.map((r) => (
               <div key={r.park} className="tb tr">
-                <div className="park">{r.park}</div>
+                <div className="park" title={r.park}>{r.parkLabel}</div>
                 {r.cells.map((c, i) => (
                   <div
                     key={i}
@@ -473,7 +473,7 @@ function Panel({ s, days, single }) {
               {s.stats.map((t) => (
                 <div key={t.label} className="tile">
                   <span className={`tv ${t.tone} ${nStats > 2 ? (t.value.length > 6 ? "long" : "") : "big"}`}>{t.value}</span>
-                  <span className="tl">{t.label}</span>
+                  <span className="tl" title={t.label}>{t.displayLabel}</span>
                 </div>
               ))}
             </div>
@@ -486,7 +486,7 @@ function Panel({ s, days, single }) {
                 {s.checks.map((c) => (
                   <div key={c.label} className="ck">
                     <span className={`dot ${c.state}`} style={{ width: 16, height: 16 }} />
-                    <span className="ckl">{c.label}</span>
+                    <span className="ckl" title={c.label}>{c.displayLabel}</span>
                     <span className={`ckv ${c.state}`}>{s.checks.length > 6 ? c.value.replace(/\s+online$/i, "") : c.value}</span>
                   </div>
                 ))}

@@ -36,6 +36,29 @@ const pairText = (p) => p.every((v) => v == null) ? "—" : p.map((v) => v == nu
 const pad2 = (n) => String(n).padStart(2, "0");
 export const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 
+const PARK_TYPES = {
+  "rock world": "RW",
+  "ice world": "IW",
+  "winter world": "IW",
+  "water world": "WW",
+  "magic forest": "MF",
+};
+const PARK_CITIES = ["Almaty", "Astana", "Karaganda", "Taraz", "Shymkent", "Tashkent"];
+const parkTypePattern = Object.keys(PARK_TYPES).join("|");
+const parkCityPattern = PARK_CITIES.join("|");
+const parkNamePattern = new RegExp(
+  `\\b(?:(${parkCityPattern})\\s+(${parkTypePattern})|(${parkTypePattern})\\s+(${parkCityPattern})|(${parkTypePattern}))\\b`,
+  "gi",
+);
+
+function shortParkNames(text) {
+  return String(text ?? "").replace(parkNamePattern, (_, cityFirst, typeAfter, typeFirst, cityAfter, typeOnly) => {
+    const type = PARK_TYPES[(typeAfter || typeFirst || typeOnly).toLowerCase()];
+    const city = cityFirst || cityAfter;
+    return city ? `${type} ${PARK_CITIES.find((name) => name.toLowerCase() === city.toLowerCase())}` : type;
+  });
+}
+
 // «Water World: 1 турникет offline» → парк жирным и текст отдельно.
 export function splitIssue(text) {
   const m = /^([^:]{2,40}):\s+(.+)$/s.exec(text || "");
@@ -65,12 +88,17 @@ export function normalize(s) {
   const n = isPair(t) ? `${fmt(t[0])}/${fmt(t[1])}` : fmt(t);
   const rows = s.rows || [];
   const pairTable = rows.some((r) => r.values.some(isPair));
-  const issues = (s.issues || []).filter((i) => i.text).map((i) => ({ ...splitIssue(i.text), tone: TONE[i.tone] || "" }));
-  const checks = (s.checks || []).map((c) => ({ label: c.label, value: String(c.value ?? "—"), state: STATUS[c.state] || (c.state === "warn" ? "warning" : c.state === "ok" ? "ok" : "no_data") }));
+  const issues = (s.issues || []).filter((i) => i.text).map((i) => ({ ...splitIssue(shortParkNames(i.text)), tone: TONE[i.tone] || "" }));
+  const checks = (s.checks || []).map((c) => ({
+    label: c.label,
+    displayLabel: shortParkNames(c.label),
+    value: shortParkNames(String(c.value ?? "—")),
+    state: STATUS[c.state] || (c.state === "warn" ? "warning" : c.state === "ok" ? "ok" : "no_data"),
+  }));
   // У приложения без текста проблемы берём первую плохую проверку.
   if (status !== "ok" && !issues.some((i) => i.tone) && s.type !== "park-table") {
     const bad = checks.find((c) => c.state !== "ok");
-    if (bad) issues.unshift({ park: "", text: `${bad.label}: ${bad.value}`, tone: bad.state === "down" ? "down" : "warn" });
+    if (bad) issues.unshift({ park: "", text: `${bad.displayLabel}: ${bad.value}`, tone: bad.state === "down" ? "down" : "warn" });
   }
   return {
     id: s.service_id,
@@ -84,6 +112,7 @@ export function normalize(s) {
     pairTable,
     rows: rows.map((r) => ({
       park: r.park,
+      parkLabel: shortParkNames(r.park),
       cells: r.values.map((v, i) => {
         const isToday = i === r.values.length - 1;
         // В прошлых днях пары показываем только первым числом (вход или «пришло»): дробь не влезает в узкий столбец.
@@ -93,7 +122,7 @@ export function normalize(s) {
       }),
     })),
     issues,
-    stats: (s.stats || []).map((x) => ({ label: x.label, value: String(x.value), tone: TONE[x.tone] || "" })),
+    stats: (s.stats || []).map((x) => ({ label: x.label, displayLabel: shortParkNames(x.label), value: shortParkNames(String(x.value)), tone: TONE[x.tone] || "" })),
     checks,
   };
 }
@@ -172,7 +201,7 @@ export function buildScreen(raw, { changes = {}, now = Date.now(), offline = fal
   const bad = seq.filter((s) => s.status !== "ok");
   const wide = bad.length + (ok.length ? 1 : 0) > 10;
   const cards = bad.map((s) => {
-    const lines = group(s.allIssues.filter((i) => i.tone).length ? s.allIssues.filter((i) => i.tone) : s.checks.filter((c) => c.state !== "ok").map((c) => ({ park: "", text: `${c.label}: ${c.value}` })));
+    const lines = group(s.allIssues.filter((i) => i.tone).length ? s.allIssues.filter((i) => i.tone) : s.checks.filter((c) => c.state !== "ok").map((c) => ({ park: "", text: `${c.displayLabel}: ${c.value}` })));
     return { id: s.id, name: s.name, status: s.status, isNew: s.isNew, state: STATE[s.status], because: s.because, lines: cap(lines, wide ? 1 : 2, (k) => ({ park: "", text: "и ещё " + k })) };
   });
   if (ok.length) cards.push({ id: "ok", name: ok.length <= 2 ? ok.map((s) => s.name).join(", ") : ok.length + " " + plural(ok.length, "сервис", "сервиса", "сервисов"), status: "ok", isNew: false, state: "В норме", because: "", lines: ok.length <= 2 ? [] : [{ park: "", text: ok.map((s) => s.name).join(", ") }] });

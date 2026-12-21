@@ -130,7 +130,7 @@ html.idle, html.idle * { cursor: none; }
 .pair .tb.th { height: 46px; flex-shrink: 0; }
 .pair-heading-unit { display: block; font-size: 16px; line-height: 1.2; }
 .tb {
-  display: grid; grid-template-columns: var(--park, 324px) repeat(var(--hist, 6), minmax(0, 1fr)) var(--today);
+  display: grid; grid-template-columns: var(--park, 224px) repeat(var(--hist, 6), minmax(0, 1fr)) var(--today);
   align-items: center; column-gap: 2px; height: var(--row);
 }
 .tb.th { height: 40px; font-size: 20px; color: var(--t3); border-bottom: 1px solid var(--line); }
