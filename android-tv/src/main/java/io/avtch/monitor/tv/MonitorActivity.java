@@ -1,10 +1,16 @@
 package io.avtch.monitor.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -17,6 +23,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 public final class MonitorActivity extends Activity {
     private static final String HOST = "monitor.avtch.io";
@@ -28,6 +35,8 @@ public final class MonitorActivity extends Activity {
     private WebView browser;
     private Button retry;
     private final Runnable reconnect = this::loadDashboard;
+    private final AutoStartReceiver wakeReceiver = new AutoStartReceiver();
+    private boolean waitingForPermission;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -43,7 +52,49 @@ public final class MonitorActivity extends Activity {
         retry.setVisibility(View.GONE);
         root.addView(retry, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        // Android delivers SCREEN_ON only to receivers registered at runtime.
+        registerReceiver(wakeReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
         loadDashboard();
+        if (!Settings.canDrawOverlays(this) && !getPreferences(MODE_PRIVATE).getBoolean("askedAutoStart", false)) {
+            showAutoStartSetup();
+        }
+    }
+
+    private void showAutoStartSetup() {
+        boolean enabled = Settings.canDrawOverlays(this);
+        String message = enabled
+                ? "Автозапуск включён. Чтобы отключить его, запретите Avatariya Monitor показ поверх других приложений."
+                : "Чтобы мониторинг открывался при включении телевизора, разрешите Avatariya Monitor показ поверх других приложений. Затем нажмите «Назад».";
+        new AlertDialog.Builder(this)
+                .setTitle("Автозапуск мониторинга")
+                .setMessage(message)
+                .setPositiveButton("Открыть настройки", (dialog, which) -> openAutoStartSettings())
+                .setNegativeButton(enabled ? "Закрыть" : "Позже", null)
+                .setOnDismissListener(dialog -> {
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("askedAutoStart", true).apply();
+                    if (browser != null) browser.requestFocus();
+                })
+                .show();
+    }
+
+    private void openAutoStartSettings() {
+        Intent settings = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(settings);
+            waitingForPermission = true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(this, "Откройте настройки ТВ → Приложения → Специальный доступ → Поверх других приложений", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            showAutoStartSetup();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     private void loadDashboard() {
@@ -90,6 +141,11 @@ public final class MonitorActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (browser != null) browser.onResume();
         if (retry.getVisibility() == View.VISIBLE) loadDashboard();
+        if (waitingForPermission) {
+            waitingForPermission = false;
+            String status = Settings.canDrawOverlays(this) ? "Автозапуск включён" : "Автозапуск выключен";
+            Toast.makeText(this, status, Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
@@ -103,6 +159,7 @@ public final class MonitorActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterReceiver(wakeReceiver);
         root.removeCallbacks(reconnect);
         destroyBrowser();
         super.onDestroy();
