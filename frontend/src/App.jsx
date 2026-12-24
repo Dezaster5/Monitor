@@ -11,6 +11,7 @@ const W = 1920;
 const H = 1080;
 const CURSOR_IDLE_MS = 5000;
 const REPEAT_CHIME_MS = 2 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 15000;
 const SEEN_KEY = "monitor.seen";
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -111,7 +112,7 @@ let audio = null;
 function wakeAudio() {
   try {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === "suspended") audio.resume();
+    if (audio.state === "suspended") audio.resume().catch(() => {});
   } catch {
     audio = null;
   }
@@ -157,6 +158,7 @@ export default function App() {
   const [dash, setDash] = useState(null);
   const [lastOk, setLastOk] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [sessionFailed, setSessionFailed] = useState(false);
   const [changes, setChanges] = useState(readSeen);
   const [now, setNow] = useState(Date.now());
   const [theme, setTheme] = useState(initialTheme);
@@ -171,6 +173,8 @@ export default function App() {
     events.forEach((e) => window.addEventListener(e, wakeAudio, { once: true }));
   }, []);
 
+  const interval = (dash?.refresh_interval_seconds || 45) * 1000;
+
   useEffect(() => {
     if (DEMO) {
       import("./demo.js").then(({ demoPayload }) => {
@@ -183,19 +187,22 @@ export default function App() {
       });
       return;
     }
-    fetchSession()
-      .then((session) => setAuth(session.authenticated ? "authed" : "anon"))
-      .catch(() => setAuth("anon"));
-  }, []);
-
-  const interval = (dash?.refresh_interval_seconds || 45) * 1000;
-
-  useEffect(() => {
-    if (auth !== "authed" || DEMO) return undefined;
+    if (auth === "anon") return undefined;
     let alive = true;
+    let pending;
     async function load() {
+      if (pending) return;
+      pending = new AbortController();
+      const timeout = window.setTimeout(() => pending.abort(), REQUEST_TIMEOUT_MS);
       try {
-        const payload = await fetchDashboard();
+        if (auth === "checking") {
+          const session = await fetchSession(pending.signal);
+          if (!alive) return;
+          setSessionFailed(false);
+          setAuth(session.authenticated ? "authed" : "anon");
+          return;
+        }
+        const payload = await fetchDashboard(pending.signal);
         if (!alive) return;
         setDash(payload);
         setLastOk(new Date());
@@ -205,8 +212,14 @@ export default function App() {
         if (error instanceof AuthRequiredError) {
           setDash(null);
           setLastOk(null);
+          setFailed(false);
           setAuth("anon");
+        } else if (auth === "checking") {
+          setSessionFailed(true);
         } else setFailed(true);
+      } finally {
+        window.clearTimeout(timeout);
+        pending = null;
       }
     }
     load();
@@ -214,6 +227,7 @@ export default function App() {
     return () => {
       alive = false;
       window.clearInterval(timer);
+      pending?.abort();
     };
   }, [auth, interval]);
 
@@ -223,9 +237,16 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // ухудшения: метка «новое» и звук при новом сбое
+  const offline = failed || (!DEMO && !!lastOk && now - lastOk.getTime() > 3 * interval);
+
+  // Сигнал один на весь экран, даже если одновременно недоступны несколько сервисов.
+  const connectionLost = !DEMO && auth === "authed" && offline;
   useEffect(() => {
-    if (!dash || DEMO) return;
+    if (connectionLost) chime();
+  }, [connectionLost]);
+
+  useEffect(() => {
+    if (DEMO || !dash) return;
     const statuses = dash.services.map((s) => ({ id: s.service_id, status: { working: "ok" }[s.status] || s.status }));
     const { map, newlyDown } = trackChanges(readSeen(), statuses, Date.now());
     savePreference(SEEN_KEY, JSON.stringify(map));
@@ -234,7 +255,8 @@ export default function App() {
   }, [dash]);
 
   // пока есть сбой, звук повторяется каждые 2 минуты; новый сбой начинает отсчёт заново
-  const downKey = !dash || DEMO ? "" : dash.services.filter((s) => s.status === "down").map((s) => s.service_id).join(",");
+  const downKey = connectionLost ? "offline" : !dash || DEMO ? "" :
+    dash.services.filter((s) => s.status === "down").map((s) => s.service_id).join(",");
   useEffect(() => {
     if (!downKey) return undefined;
     const timer = window.setInterval(chime, REPEAT_CHIME_MS);
@@ -243,13 +265,12 @@ export default function App() {
 
   useEffect(keepScreenAwake, []);
 
-  const offline = failed || (!DEMO && !!lastOk && now - lastOk.getTime() > 3 * interval);
   const screen = useMemo(
     () => (dash ? buildScreen(dash.services, { changes, now, offline, lastOk }) : null),
     [dash, changes, now, offline, lastOk],
   );
 
-  if (auth !== "authed") return <LoginScreen theme={theme} checking={auth === "checking"} onLoggedIn={() => setAuth("authed")} />;
+  if (auth !== "authed") return <LoginScreen theme={theme} checking={auth === "checking"} sessionFailed={sessionFailed} onLoggedIn={() => setAuth("authed")} />;
 
   return (
     <div className={`viewport th-${theme}`}>
@@ -574,7 +595,7 @@ function keyRows(mode) {
   ];
 }
 
-function LoginScreen({ theme, checking, onLoggedIn }) {
+function LoginScreen({ theme, checking, sessionFailed, onLoggedIn }) {
   const [values, setValues] = useState({ username: "", password: "" });
   const [field, setField] = useState("username");
   const [mode, setMode] = useState("low");
@@ -670,7 +691,7 @@ function LoginScreen({ theme, checking, onLoggedIn }) {
       <div className={`login-card ${checking ? "" : "wide"}`}>
         <h1>IT Monitoring</h1>
         {checking ? (
-          <p className="login-note">Проверяем вход</p>
+          <p className="login-note">{sessionFailed ? "Нет связи с сервером. Повторяем подключение" : "Проверяем вход"}</p>
         ) : (
           <>
           <form className="login-native" onSubmit={(event) => { event.preventDefault(); submit(); }}>

@@ -12,7 +12,7 @@ function csrfToken() {
   return match ? decodeURIComponent(match[1]) : "";
 }
 
-function apiRequest(path, { method = "GET", body } = {}) {
+function apiRequest(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -22,23 +22,26 @@ function apiRequest(path, { method = "GET", body } = {}) {
     method,
     headers,
     credentials: "same-origin",
+    signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
 
-export async function fetchDashboard() {
-  const response = await apiRequest("/monitoring/dashboard/");
+export async function fetchDashboard(signal) {
+  const response = await apiRequest("/monitoring/dashboard/", { signal });
   if (response.status === 401 || response.status === 403) {
     throw new AuthRequiredError();
   }
   if (!response.ok) {
     throw new Error(`Dashboard request failed: ${response.status}`);
   }
-  return response.json();
+  const payload = await response.json();
+  if (!Array.isArray(payload?.services)) throw new Error("Invalid dashboard response");
+  return payload;
 }
 
-export async function fetchSession() {
-  const response = await apiRequest("/auth/session/");
+export async function fetchSession(signal) {
+  const response = await apiRequest("/auth/session/", { signal });
   if (!response.ok) {
     throw new Error(`Session request failed: ${response.status}`);
   }
